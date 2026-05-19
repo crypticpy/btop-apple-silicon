@@ -51,14 +51,16 @@ CFDictionaryRef matching(int page, int usage) {
 	CFNumberRef nums[2];
 	CFStringRef keys[2];
 
-	keys[0] = CFStringCreateWithCString(0, "PrimaryUsagePage", 0);
-	keys[1] = CFStringCreateWithCString(0, "PrimaryUsage", 0);
-	nums[0] = CFNumberCreate(0, kCFNumberSInt32Type, &page);
-	nums[1] = CFNumberCreate(0, kCFNumberSInt32Type, &usage);
+	keys[0] = CFStringCreateWithCString(kCFAllocatorDefault, "PrimaryUsagePage", kCFStringEncodingUTF8);
+	keys[1] = CFStringCreateWithCString(kCFAllocatorDefault, "PrimaryUsage", kCFStringEncodingUTF8);
+	nums[0] = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &page);
+	nums[1] = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &usage);
 
-	CFDictionaryRef dict = CFDictionaryCreate(0, (const void **)keys, (const void **)nums, 2, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+	CFDictionaryRef dict = CFDictionaryCreate(kCFAllocatorDefault, (const void **)keys, (const void **)nums, 2, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
 	CFRelease(keys[0]);
 	CFRelease(keys[1]);
+	CFRelease(nums[0]);
+	CFRelease(nums[1]);
 	return dict;
 }
 
@@ -97,8 +99,18 @@ long long Cpu::ThermalSensors::getSensors() {
 					// there is also PMU tdev1-8 but it has negative values??
 					// there is also eACC for efficiency package but it only has 2 entries
 					// and pACC for performance but it has 7 entries (2 - 9) WTF
-					if (n.starts_with("eACC") or n.starts_with("pACC")) {
-						temps.push_back(getValue(sc));
+					// Broadened for M3/M4/M5 which may use different naming (EACC, PACC, SOC, TDIE, etc.)
+					bool is_cpu_cluster = (n.starts_with("eACC") or n.starts_with("pACC") or
+					                       n.starts_with("EACC") or n.starts_with("PACC") or
+					                       n.starts_with("SOC") or n.starts_with("Tdie") or
+					                       n.starts_with("TDIE") or n.starts_with("PMU tdie") or
+					                       n.find("tdie") != std::string::npos);
+					bool is_gpu_ane = (n.find("GPU") != std::string::npos or
+					                 n.find("ANE") != std::string::npos or
+					                 n.find("Neural") != std::string::npos);
+					double temp = getValue(sc);
+					if (is_cpu_cluster and not is_gpu_ane and temp > 0 and temp < 150) {
+						temps.push_back(temp);
 					}
 					CFRelease(name);
 				}

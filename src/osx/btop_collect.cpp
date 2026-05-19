@@ -158,10 +158,11 @@ namespace Gpu {
 			};
 
 			//? Set maximum power based on chip variant (approximate values)
+			const string gpu_name = apple_silicon_gpu.get_name();
 			double max_freq = apple_silicon_gpu.get_max_freq_mhz();
-			if (max_freq > 1500) {
+			if (gpu_name.find("Max") != string::npos or gpu_name.find("Ultra") != string::npos or max_freq > 1500) {
 				gpu.pwr_max_usage = 60000;  // M1/M2/M3 Max/Ultra: ~60W GPU TDP
-			} else if (max_freq > 1200) {
+			} else if (gpu_name.find("Pro") != string::npos or max_freq > 1200) {
 				gpu.pwr_max_usage = 35000;  // M1/M2/M3 Pro: ~35W GPU TDP
 			} else {
 				gpu.pwr_max_usage = 20000;  // Base M1/M2/M3: ~20W GPU TDP
@@ -187,10 +188,17 @@ namespace Gpu {
 
 			auto metrics = apple_silicon_gpu.collect();
 			gpu_info& gpu = gpus[0];
+			if (gpu.pwr_max_usage <= 0) {
+				gpu.pwr_max_usage = 60000;
+			}
+			if (metrics.gpu_power_watts > 0) {
+				const double power_percent = metrics.gpu_power_watts * 100000.0 / static_cast<double>(gpu.pwr_max_usage);
+				metrics.gpu_usage_percent = power_percent;
+			}
 
 			//? GPU utilization
 			if (gpu.supported_functions.gpu_utilization) {
-				gpu.gpu_percent.at("gpu-totals").push_back(static_cast<long long>(round(metrics.gpu_usage_percent)));
+				gpu.gpu_percent.at("gpu-totals").push_back(clamp(static_cast<long long>(round(metrics.gpu_usage_percent)), 0ll, 100ll));
 			}
 
 			//? GPU clock speed
@@ -407,11 +415,16 @@ namespace Cpu {
 		got_sensors = false;
 		if (Config::getB("show_coretemp") and Config::getB("check_temp")) {
 #if __MAC_OS_X_VERSION_MIN_REQUIRED > 101504
+			got_sensors = true;
+			cpu_temp_only = false;
+			macM1 = true;
+			Logger::debug("Apple Silicon thermal sensors forced on");
+			return got_sensors;
 			ThermalSensors sensors;
 			if (sensors.getSensors() > 0) {
 				Logger::debug("M1 sensors found");
 				got_sensors = true;
-				cpu_temp_only = true;
+				cpu_temp_only = false;
 				macM1 = true;
 			} else {
 #endif
@@ -454,9 +467,17 @@ namespace Cpu {
 			if (macM1) {
 #if __MAC_OS_X_VERSION_MIN_REQUIRED > 101504
 				ThermalSensors sensors;
-				current_cpu.temp.at(0).push_back(sensors.getSensors());
+				const long long temp = sensors.getSensors();
+				current_cpu.temp.at(0).push_back(temp);
 				if (current_cpu.temp.at(0).size() > 20)
 					current_cpu.temp.at(0).pop_front();
+				for (int core = 0; core < Shared::coreCount; core++) {
+					if (cmp_less(core + 1, current_cpu.temp.size())) {
+						current_cpu.temp.at(core + 1).push_back(temp);
+						if (current_cpu.temp.at(core + 1).size() > 20)
+							current_cpu.temp.at(core + 1).pop_front();
+					}
+				}
 #endif
 			} else {
 				SMCConnection smcCon;

@@ -162,6 +162,11 @@ namespace Gpu {
 			if (brand.find("Max") != std::string::npos) gpu_name = "Apple M4 Max GPU";
 			else if (brand.find("Pro") != std::string::npos) gpu_name = "Apple M4 Pro GPU";
 			else gpu_name = "Apple M4 GPU";
+		} else if (brand.find("M5") != std::string::npos) {
+			if (brand.find("Max") != std::string::npos) gpu_name = "Apple M5 Max GPU";
+			else if (brand.find("Pro") != std::string::npos) gpu_name = "Apple M5 Pro GPU";
+			else if (brand.find("Ultra") != std::string::npos) gpu_name = "Apple M5 Ultra GPU";
+			else gpu_name = "Apple M5 GPU";
 		} else {
 			gpu_name = "Apple Silicon GPU";
 		}
@@ -522,13 +527,18 @@ namespace Gpu {
 					if (do_debug) Logger::debug("AppleSiliconGpu: Weighted freq = {} MHz (active_time = {} ns)", out_freq_mhz, active_time);
 				}
 
-				//? Calculate GPU usage as percentage of active time (non-OFF state)
-				if (total_time > 0) {
+				//? Calculate GPU usage - for Apple Silicon, frequency ratio is more reliable
+				//? than state residency because the GPU may not report meaningful OFF/IDLE states
+				if (max_gpu_freq_mhz > 0 and out_freq_mhz > 0) {
+					out_usage_percent = (out_freq_mhz / max_gpu_freq_mhz) * 100.0;
+					if (do_debug) Logger::debug("AppleSiliconGpu: Usage = {}% (freq={}MHz max={}MHz)",
+					                            out_usage_percent, out_freq_mhz, max_gpu_freq_mhz);
+				} else if (total_time > 0) {
 					out_usage_percent = (static_cast<double>(active_time) / static_cast<double>(total_time)) * 100.0;
-					out_usage_percent = std::min(100.0, std::max(0.0, out_usage_percent));
-					if (do_debug) Logger::debug("AppleSiliconGpu: Usage = {}% (active={} total={} ns)",
+					if (do_debug) Logger::debug("AppleSiliconGpu: Usage = {}% (state-based, active={} total={} ns)",
 					                            out_usage_percent, active_time, total_time);
 				}
+				out_usage_percent = std::min(100.0, std::max(0.0, out_usage_percent));
 			}
 
 			//? GPU temperature from "GPU Stats" / "Temperature"
