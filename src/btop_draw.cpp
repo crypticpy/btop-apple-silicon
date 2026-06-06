@@ -251,7 +251,7 @@ namespace Draw {
 
 	string createBox(
 			const int x, const int y, const int width, const int height, string line_color, bool fill, const std::string_view title,
-			const std::string_view title2, const int num
+			const std::string_view title2, const int num, bool dim_title
 	) {
 		string out;
 
@@ -261,6 +261,11 @@ namespace Draw {
 		auto tty_mode = Config::getB("tty_mode");
 		auto rounded = Config::getB("rounded_corners");
 		const string numbering = (num == 0) ? "" : Theme::c("hi_fg") + (tty_mode ? std::to_string(num) : Symbols::superscript.at(clamp(num, 0, 9)));
+		//? Inner sub-frames (cpu/gpu device names, upload/download) pass dim_title=true so they read as quiet
+		//? labels in main_fg, leaving the bold colored title styling to the real navigable box titles.
+		const string tcol  = dim_title ? Theme::c("main_fg") : Theme::c("title");
+		const string tbold = dim_title ? "" : Fx::b;
+		const string tnum  = dim_title ? "" : numbering;
 		const auto& right_up = (tty_mode or not rounded ? Symbols::right_up : Symbols::round_right_up);
 		const auto& left_up = (tty_mode or not rounded ? Symbols::left_up : Symbols::round_left_up);
 		const auto& right_down = (tty_mode or not rounded ? Symbols::right_down : Symbols::round_right_down);
@@ -289,13 +294,13 @@ namespace Draw {
 		//? Draw titles if defined
 		if (not title.empty()) {
 			out += fmt::format(
-				"{}{}{}{}{}{}{}{}{}", Mv::to(y, x + 2), Symbols::title_left, Fx::b, numbering, Theme::c("title"), title, Fx::ub,
+				"{}{}{}{}{}{}{}{}{}", Mv::to(y, x + 2), Symbols::title_left, tbold, tnum, tcol, title, Fx::ub,
 				line_color, Symbols::title_right
 			);
 		}
 		if (not title2.empty()) {
 			out += fmt::format(
-				"{}{}{}{}{}{}{}{}{}", Mv::to(y + height - 1, x + 2), Symbols::title_left_down, Fx::b, numbering, Theme::c("title"), title2, Fx::ub,
+				"{}{}{}{}{}{}{}{}{}", Mv::to(y + height - 1, x + 2), Symbols::title_left_down, tbold, tnum, tcol, title2, Fx::ub,
 				line_color, Symbols::title_right_down
 			);
 		}
@@ -2801,7 +2806,7 @@ namespace Draw {
 					(custom.empty() ? Cpu::cpuName : custom),
 					b_width - (Config::getB("show_cpu_freq") and hasCpuHz ? (freq_range ? 24 : 14) : 5)
 			);
-			box += createBox(b_x, b_y, b_width, b_height, "", false, cpu_title);
+			box += createBox(b_x, b_y, b_width, b_height, "", false, cpu_title, "", 0, true);
 		}
 
 	#ifdef GPU_SUPPORT
@@ -2849,7 +2854,7 @@ namespace Draw {
 				string name = Config::getS(std::string("custom_gpu_name") + (char)(shown_panels[i]+'0'));
 				if (name.empty()) name = gpu_names[shown_panels[i]];
 
-				box[i] += createBox(b_x_vec[i], b_y_vec[i], b_width, b_height_vec[i], "", false, name.substr(0, b_width-5));
+				box[i] += createBox(b_x_vec[i], b_y_vec[i], b_width, b_height_vec[i], "", false, name.substr(0, b_width-5), "", 0, true);
 				b_height_vec[i] = height - 2;
 			}
 		}
@@ -2980,7 +2985,7 @@ namespace Draw {
 			box = createBox(x, y, width, height, Theme::c("net_box"), true, "net", "", 3);
 			auto swap_up_down = Config::getB("swap_upload_download");
 			if (swap_up_down)
-				box += createBox(b_x, b_y, b_width, b_height, "", false, "upload", "download");
+				box += createBox(b_x, b_y, b_width, b_height, "", false, "upload", "download", 0, true);
 			else
 				box += createBox(b_x, b_y, b_width, b_height, "", false, "download", "upload");
 		}

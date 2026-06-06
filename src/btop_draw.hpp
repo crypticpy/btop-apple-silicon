@@ -81,7 +81,7 @@ namespace Draw {
 	//* Create a box and return as a string
 	string createBox(
 			const int x, const int y, const int width, const int height, string line_color = "", bool fill = false,
-			const std::string_view title = "", const std::string_view title2 = "", const int num = 0
+			const std::string_view title = "", const std::string_view title2 = "", const int num = 0, bool dim_title = false
 	);
 
 	bool update_clock(bool force = false);
