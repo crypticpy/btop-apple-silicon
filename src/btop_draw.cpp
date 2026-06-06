@@ -915,7 +915,7 @@ namespace Cpu {
 			const int top = b_y + 2;
 			const int bottom_row = b_y + max_row;  // last usable core row; the load-average sits one row below
 			const int band_h = max(1, (max_row - 1) / ncl);
-			const int gw = clamp((b_width - 4) / 2, 24, 80);
+			const int gw = clamp(b_width - 2, 24, 400);
 			int lblw = 4;
 			for (const auto& cl : Cpu::core_clusters) lblw = max(lblw, (int)cl.name.size());
 			lblw = clamp(lblw, 4, 11);
@@ -952,7 +952,12 @@ namespace Cpu {
 					}
 				}
 				out += Theme::c("main_fg");
-				while (col < lblw + 1 + max_count and col < b_width - 1) { out += " "; col++; }
+				//? Right-align the load% / band-max-temp to the inner edge so they line up with the CPU/GPU rows'
+				//? values (and, when band_h >= 2, the right edge of the full-width load graph below) instead of
+				//? floating just after the per-core blocks with dead space to the right of the band.
+				const int val_w = 6 + (show_temps and maxtemp > 0 ? 7 : 0);
+				if (b_width - 2 - val_w > col) { col = b_width - 2 - val_w; out += Mv::to(by0, b_x + 1 + col); }
+				else while (col < lblw + 1 + max_count and col < b_width - 1) { out += " "; col++; }
 				if (col + 6 <= b_width) {
 					out += "  " + Fx::b + Theme::g("cpu").at(avg) + rjust(to_string(avg), 3) + Theme::c("main_fg") + "%" + Fx::ub;
 					col += 6;
