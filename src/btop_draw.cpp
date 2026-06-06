@@ -1289,8 +1289,10 @@ namespace Soc {
 
 	Draw::Graph trend_graph;
 	Draw::Meter wall_meter;
+	Draw::Meter cpu_meter, gpu_meter, ane_meter, dram_meter;  //? component bars, each auto-ranged to its own peak
 	soc_info current_soc;
-	long long graph_max = 0;  //? Running full-scale for the trend graph, in deciwatts (auto-scaled like the Net box)
+	long long graph_max = 0;  //? Running full-scale for the trend sparkline, in deciwatts (auto-scaled like the Net box)
+	double peak_cpu = 10.0, peak_gpu = 10.0, peak_ane = 3.0, peak_dram = 3.0;  //? running per-component full-scales (watts)
 
 	//* Maintain the SoC power trend-graph history from the shared Cpu:: telemetry globals
 	auto collect(bool no_update) -> soc_info& {
@@ -1313,14 +1315,22 @@ namespace Soc {
 		out.reserve(width * height);
 
 		const int inner_w = max(1, width - 2);
-		const int graph_height = max(1, height - 5);
-
+		const int bottom = y + height - 2;   // last interior row we may draw on
+		const bool tty = Config::getB("tty_mode");
+		const string up = tty ? "^" : "↑";
 		auto wfmt = [](double w) { return fmt::format("{:.{}f}", w, (w < 100.0 ? 1 : 0)); };
 
-		//? Auto-scale the trend graph to the observed peak (floor 10W) with hysteresis, à la the Net box.
-		//? Without this the raw deciwatts would be read as percentages and saturate every bar.
+		//? Each component bar auto-ranges to its own observed peak (grow fast, decay slow) so a quiet ANE
+		//? and a busy CPU are both legible instead of all four riding one shared 25W scale.
+		auto autoscale = [](double w, double& peak, double floor_w) -> int {
+			peak = max({peak, w, floor_w});
+			if (peak > floor_w and w < peak * 0.4) peak = max(floor_w, peak * 0.95);  // slow decay toward the floor
+			return (int)clamp((long long)round(w * 100.0 / peak), 0ll, 100ll);
+		};
+
+		//? Auto-scale the total-power sparkline to the observed peak (floor 10W) with hysteresis, a la the Net box.
 		{
-			const long long floor_dw = 100;  // 10 W minimum full-scale so idle power isn't a full graph
+			const long long floor_dw = 100;  // 10 W minimum full-scale so idle power isn't a full sparkline
 			long long window_max = floor_dw;
 			for (const auto v : soc.soc_power) window_max = max(window_max, v);
 			if (window_max > graph_max or (graph_max > floor_dw and window_max < graph_max / 2)) {
@@ -1329,69 +1339,69 @@ namespace Soc {
 			}
 		}
 
+		const string soc_lbl = "SoC " + wfmt(Cpu::soc_power_watts) + "W ";
+		const int spark_w = max(8, inner_w - (int)soc_lbl.size());
+		const int comp_meter_w = max(10, inner_w - 22);
+		const int wall_meter_w = max(10, inner_w - 24);
+
 		if (redraw) {
 			out += box;
-			trend_graph = Draw::Graph{inner_w, graph_height, "cpu", soc.soc_power, graph_symbol, false, true, graph_max};
-			wall_meter = Draw::Meter{clamp(inner_w / 5, 8, 22), "temp"};
+			trend_graph = Draw::Graph{spark_w, 1, "cpu", soc.soc_power, graph_symbol, false, true, graph_max};
+			cpu_meter  = Draw::Meter{comp_meter_w, "cpu"};
+			gpu_meter  = Draw::Meter{comp_meter_w, "cpu"};
+			ane_meter  = Draw::Meter{comp_meter_w, "cached"};
+			dram_meter = Draw::Meter{comp_meter_w, "cached"};
+			wall_meter = Draw::Meter{wall_meter_w, "temp"};
 		}
 
-		//? SoC power trend graph (centerpiece)
-		out += Fx::ub + Mv::to(y + 1, x + 1) + trend_graph(soc.soc_power, data_same or redraw);
+		int ry = y + 1;
 
-		//? Current total overlaid at the top-right of the graph
-		{
-			const string lbl = "SoC " + wfmt(Cpu::soc_power_watts) + "W";
-			if ((int)lbl.size() + 3 < inner_w)
-				out += Mv::to(y + 1, x + width - (int)lbl.size() - 2) + Theme::c("title") + Fx::b + lbl + Fx::ub + Theme::c("main_fg");
-		}
-
-		int ry = y + 1 + graph_height;
-
-		//? Component power breakdown row, assembled left-to-right with a width guard
-		if (ry <= y + height - 2) {
-			int used = 0;
-			string row;
-			auto add = [&](int plain_len, const string& colored) {
-				if (used + plain_len <= inner_w) { row += colored; used += plain_len; }
-			};
-			auto comp = [&](const string& name, double w, const string& grad) {
-				const string v = wfmt(w);
-				const string plain = name + " " + v + "W";
-				const long long g = clamp((long long)round(w * 100.0 / 25.0), 0ll, 100ll);  // 25W ~ full scale
-				return std::pair<int, string>{ (int)plain.size() + 2,
-					Theme::c("main_fg") + Fx::b + name + Fx::ub + " " + Theme::g(grad).at(g) + v + Theme::c("main_fg") + "W  " };
-			};
-			auto a = comp("CPU", Cpu::cpu_power_watts, "cpu");   add(a.first, a.second);
-			auto b = comp("GPU", Cpu::gpu_power_watts, "cpu");   add(b.first, b.second);
-			auto c = comp("ANE", Cpu::ane_power_watts, "cached"); add(c.first, c.second);
-			auto d = comp("DRAM", Cpu::dram_power_watts, "cached"); add(d.first, d.second);
-			out += Mv::to(ry, x + 1) + Fx::ub + row;
+		//? Header: total SoC power with a height-1 trend sparkline filling the rest of the row.
+		if (ry <= bottom) {
+			out += Mv::to(ry, x + 1) + Fx::ub + Theme::c("title") + Fx::b + soc_lbl + Fx::ub
+				+ trend_graph(soc.soc_power, data_same or redraw) + Theme::c("main_fg");
 			ry++;
 		}
 
-		//? Wall power (vs adapter cap), battery flow and thermal state
-		if (ry <= y + height - 2) {
+		//? Component power bars, each scaled to its own running peak; the trailing up-arrow marks that full-scale.
+		auto comp_row = [&](const string& name, double w, double& peak, double floor_w, Draw::Meter& m) {
+			if (ry > bottom) return;
+			const int pct = autoscale(w, peak, floor_w);
+			out += Mv::to(ry, x + 1) + Theme::c("main_fg") + Fx::b + name + Fx::ub + " "
+				+ m(pct) + " " + Theme::c("title") + rjust(wfmt(w), 5) + Theme::c("main_fg") + "W"
+				+ Theme::c("inactive_fg") + " " + up + wfmt(peak) + "W" + Theme::c("main_fg");
+			ry++;
+		};
+		comp_row("CPU ", Cpu::cpu_power_watts,  peak_cpu,  10.0, cpu_meter);
+		comp_row("GPU ", Cpu::gpu_power_watts,  peak_gpu,  10.0, gpu_meter);
+		comp_row("ANE ", Cpu::ane_power_watts,  peak_ane,   3.0, ane_meter);
+		comp_row("DRAM", Cpu::dram_power_watts, peak_dram,  3.0, dram_meter);
+
+		//? Blank separator before the system-power line, when there is room to spare.
+		if (ry < bottom) ry++;
+
+		//? Whole-machine wall power vs the connected adapter's rating.
+		if (ry <= bottom and Cpu::wall_power_watts > 0.0) {
+			const int cap = Cpu::adapter_max_watts > 0 ? Cpu::adapter_max_watts : 100;
+			const int pct = (int)clamp((long long)round(Cpu::wall_power_watts * 100.0 / cap), 0ll, 100ll);
+			out += Mv::to(ry, x + 1) + Theme::c("main_fg") + Fx::b + "Wall " + Fx::ub + wall_meter(pct) + " "
+				+ Theme::c("title") + wfmt(Cpu::wall_power_watts) + Theme::c("main_fg") + "W";
+			if (Cpu::adapter_max_watts > 0)
+				out += Theme::c("inactive_fg") + " / " + to_string(Cpu::adapter_max_watts) + "W" + Theme::c("main_fg");
+			ry++;
+		}
+
+		//? Battery flow (+charging / -discharging) and thermal pressure state.
+		if (ry <= bottom) {
 			string row;
-			//? Wall power with meter scaled to the adapter rating (fallback 100W)
-			if (Cpu::wall_power_watts > 0.0) {
-				const int cap = Cpu::adapter_max_watts > 0 ? Cpu::adapter_max_watts : 100;
-				const long long pct = clamp((long long)round(Cpu::wall_power_watts * 100.0 / cap), 0ll, 100ll);
-				row += Theme::c("main_fg") + Fx::b + "Wall " + Fx::ub + wall_meter((int)pct) + " "
-					+ Theme::c("title") + wfmt(Cpu::wall_power_watts) + Theme::c("main_fg") + "W";
-				if (Cpu::adapter_max_watts > 0)
-					row += Theme::c("inactive_fg") + "/" + to_string(Cpu::adapter_max_watts) + "W" + Theme::c("main_fg");
-				row += "   ";
-			}
-			//? Battery flow: + charging, - discharging
 			if (std::abs(Cpu::battery_power_watts) >= 0.1) {
 				const bool chg = Cpu::battery_power_watts > 0.0;
 				row += Theme::c("main_fg") + Fx::b + "Batt " + Fx::ub
 					+ Theme::g(chg ? "used" : "temp").at(chg ? 30 : 70)
-					+ (chg ? "+" : "-") + wfmt(std::abs(Cpu::battery_power_watts)) + Theme::c("main_fg") + "W   ";
+					+ (chg ? "+" : "-") + wfmt(std::abs(Cpu::battery_power_watts)) + Theme::c("main_fg") + "W    ";
 			}
-			//? Thermal pressure state — severity encoded as glyph weight as well as color (CVD-safe)
+			//? Thermal pressure - severity as glyph weight and color (CVD-safe).
 			{
-				const bool tty = Config::getB("tty_mode");
 				string tname, tcol, tgly;
 				switch (Cpu::thermal_pressure) {
 					case 0: tname = "Nominal";  tcol = Theme::c("main_fg");       tgly = tty ? "." : "·"; break;
@@ -1403,6 +1413,7 @@ namespace Soc {
 				row += Theme::c("main_fg") + Fx::b + "Thermal " + Fx::ub + tcol + Fx::b + tgly + " " + tname + Fx::ub + Theme::c("main_fg");
 			}
 			out += Mv::to(ry, x + 1) + Fx::ub + " " + row;
+			ry++;
 		}
 
 		redraw = false;
