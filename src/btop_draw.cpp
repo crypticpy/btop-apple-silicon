@@ -533,6 +533,7 @@ namespace Cpu {
 	Draw::Meter cpu_meter;
 	vector<Draw::Meter> gpu_meters;
 	vector<Draw::Graph> core_graphs;
+	vector<Draw::Graph> cluster_graphs;  // Apple: per-cluster (P/E) load-history graphs for the heatmap
 	vector<Draw::Graph> temp_graphs;
 	vector<Draw::Graph> gpu_temp_graphs;
 	vector<Draw::Graph> gpu_mem_graphs;
@@ -895,7 +896,69 @@ namespace Cpu {
 		//? Core text and graphs
 		int cx = 0, cy = 1, cc = 0, core_width = (b_column_size == 0 ? 2 : 3);
 		if (Shared::coreCount >= 100) core_width++;
-		for (const auto& n : iota(0, Shared::coreCount)) {
+	#ifdef __APPLE__
+		//? Apple Silicon: compact P/E-clustered heatmap (one colored block per core) + per-cluster load graph,
+		//? instead of a per-core braille trace for every core. Falls through to the stock loop when disabled.
+		const bool core_heatmap = Config::getB("cpu_core_heatmap") and not Cpu::core_clusters.empty() and max_row >= 2;
+	#else
+		const bool core_heatmap = false;
+	#endif
+		if (core_heatmap) {
+			static const char* const ramp[8] = {"▁","▂","▃","▄","▅","▆","▇","█"};
+			static const std::deque<long long> empty_dq{0};
+			const int ncl = (int)Cpu::core_clusters.size();
+			const int top = b_y + 2;
+			const int bottom_row = b_y + max_row;  // last usable core row; the load-average sits one row below
+			const int band_h = max(1, (max_row - 1) / ncl);
+			const int gw = clamp(b_width - 4, 8, 196);
+			int lblw = 4;
+			for (const auto& cl : Cpu::core_clusters) lblw = max(lblw, (int)cl.name.size());
+			lblw = clamp(lblw, 4, 11);
+			if (redraw or (int)cluster_graphs.size() != ncl) {
+				cluster_graphs.clear();
+				for (int c = 0; c < ncl; c++)
+					cluster_graphs.emplace_back(gw, max(1, band_h - 1), "cpu",
+						cmp_less(c, cpu.cluster_percent.size()) ? cpu.cluster_percent.at(c) : empty_dq,
+						graph_symbol, false, true);
+			}
+			for (int c = 0; c < ncl; c++) {
+				const auto& cl = Cpu::core_clusters[c];
+				const int by0 = top + c * band_h;
+				if (by0 > bottom_row) break;
+				const long long avg = (cmp_less(c, cpu.cluster_percent.size()) and not cpu.cluster_percent.at(c).empty())
+					? clamp(cpu.cluster_percent.at(c).back(), 0ll, 100ll) : 0ll;
+				out += Mv::to(by0, b_x + 1) + Theme::c("main_fg") + Fx::b + ljust(uresize(cl.name, lblw), lblw) + Fx::ub + " ";
+				int col = lblw + 1;
+				long long maxtemp = 0;
+				for (long k = cl.first; k < cl.first + cl.count and k < Shared::coreCount; k++) {
+					const auto& cdq = safeVal(cpu.core_percent, k);
+					const long long ld = cdq.empty() ? 0ll : clamp(cdq.back(), 0ll, 100ll);
+					if (col < b_width - 1) {
+						out += Theme::g("cpu").at(ld) + (tty_mode ? string(1, "0123456789"[min(9ll, ld / 10)]) : string(ramp[(int)clamp(ld * 7 / 100, 0ll, 7ll)]));
+						col++;
+					}
+					if (show_temps) {
+						const auto& tdq = safeVal(cpu.temp, k + 1);
+						if (not tdq.empty()) maxtemp = max(maxtemp, tdq.back());
+					}
+				}
+				out += Theme::c("main_fg");
+				if (col + 6 <= b_width) {
+					out += "  " + Theme::g("cpu").at(avg) + rjust(to_string(avg), 3) + Theme::c("main_fg") + "%";
+					col += 6;
+				}
+				if (show_temps and maxtemp > 0 and col + 7 <= b_width) {
+					const auto [temp, unit] = celsius_to(maxtemp, temp_scale);
+					out += "  " + Theme::g("temp").at(clamp(maxtemp * 100 / max(1ll, (long long)cpu.temp_max), 0ll, 100ll))
+						+ rjust(to_string(temp), 3) + Theme::c("main_fg") + unit;
+				}
+				if (band_h >= 2 and by0 + band_h - 1 <= bottom_row and cmp_less(c, (int)cluster_graphs.size())) {
+					out += Mv::to(by0 + 1, b_x + 1) + Theme::c("inactive_fg") + graph_bg * gw + Mv::l(gw)
+						+ cluster_graphs.at(c)(cmp_less(c, cpu.cluster_percent.size()) ? cpu.cluster_percent.at(c) : empty_dq, data_same or redraw);
+				}
+			}
+		}
+		else for (const auto& n : iota(0, Shared::coreCount)) {
 			auto enabled = is_cpu_enabled(n);
 			out += Mv::to(b_y + cy + 1, b_x + cx + 1) + Theme::c(enabled ? "main_fg" : "inactive_fg") + (Shared::coreCount < 100 ? Fx::b + 'C' + Fx::ub : "")
 				+ ljust(to_string(n), core_width);
