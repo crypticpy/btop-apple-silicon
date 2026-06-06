@@ -1530,6 +1530,16 @@ namespace Docker {
 			return out + Fx::reset;
 		}
 
+		const bool tty = Config::getB("tty_mode");
+
+		//? Truncate to width with a trailing ellipsis (… / ~ in TTY) only when the text is actually
+		//? clipped; otherwise left-justify so every column keeps a hard right edge.
+		auto clip = [&](const string& s, int w) -> string {
+			if (w <= 0) return "";
+			if ((int)Tools::ulen(s) <= w) return Tools::ljust(s, w);
+			return Tools::uresize(s, (size_t)(w - 1)) + (tty ? "~" : "…");
+		};
+
 		//? Column widths (image only when there's room; the box is normally full terminal width)
 		const bool show_img = inner_w >= 80;
 		const int name_w = clamp(inner_w / 5, 12, 30);
@@ -1553,26 +1563,36 @@ namespace Docker {
 
 		for (int i = 0; i < show_n; ++i) {
 			const auto& c = dock.containers[i];
-			//? State dot: green running, yellow starting/unhealthy, red otherwise
-			string dot_col = Theme::c("inactive_fg");
-			if (c.running and c.health == "unhealthy") dot_col = Theme::g("temp").at(80);
-			else if (c.running and c.health == "starting") dot_col = Theme::g("temp").at(55);
-			else if (c.running) dot_col = Theme::g("cpu").at(15);
-			else dot_col = Theme::g("temp").at(95);
+			//? Discrete state glyph + distinct gradient base color (so state survives a mono glance and
+			//? 16-color TTY, where two points on one gradient would collide): ● healthy, ◐ starting, ! unhealthy, ○ stopped.
+			string gly, gcol;
+			if (not c.running)                { gly = tty ? "o" : "○"; gcol = Theme::c("inactive_fg"); }
+			else if (c.health == "unhealthy") { gly = "!";            gcol = Theme::g("used").at(95); }
+			else if (c.health == "starting")  { gly = tty ? "+" : "◐"; gcol = Theme::g("available").at(55); }
+			else                              { gly = tty ? "*" : "●"; gcol = Theme::g("free").at(95); }
 
 			//? Justify only plain text (ulen counts no ANSI escapes); colors are wrapped around it.
-			string row = dot_col + "●" + " " + Theme::c("main_fg")
-				+ Tools::ljust(Tools::uresize(c.name, name_w - 1), name_w - 1) + " ";
+			string row = gcol + gly + " " + Theme::c("main_fg") + clip(c.name, name_w - 1) + " ";
 			if (show_img)
-				row += Theme::c("inactive_fg") + Tools::ljust(Tools::uresize(c.image, img_w - 1), img_w - 1) + " ";
+				row += Theme::c("inactive_fg") + clip(c.image, img_w - 1) + " ";
 
 			if (c.has_stats) {
 				const long long cg = clamp((long long)llround(c.cpu_percent), 0ll, 100ll);
 				row += Theme::g("cpu").at(cg) + Tools::rjust(fmt::format("{:.1f}", c.cpu_percent) + "%", cpu_w) + " ";
-				//? Build mem as plain text so it can be safely truncated, then color it once
-				string mem = Tools::floating_humanizer((uint64_t)c.mem_used);
-				if (c.mem_limit > 0) mem += "/" + Tools::floating_humanizer((uint64_t)c.mem_limit);
-				mem += fmt::format(" ({:.0f}%)", c.mem_percent);
+				//? MEM as a 3-field grid (used / limit  (pct%)) sharing fixed sub-columns when there's room,
+				//? falling back to a compact blob in narrow boxes; built as plain text, clamped, colored once.
+				string mem;
+				if (mem_w >= 24) {
+					const string used = Tools::floating_humanizer((uint64_t)c.mem_used);
+					const string lim  = c.mem_limit > 0 ? Tools::floating_humanizer((uint64_t)c.mem_limit) : (tty ? "-" : "—");
+					mem = Tools::rjust(used, 8) + "/" + Tools::ljust(lim, 8) + " "
+						+ Tools::rjust(fmt::format("({:.0f}%)", c.mem_percent), 6);
+				}
+				else {
+					mem = Tools::floating_humanizer((uint64_t)c.mem_used);
+					if (c.mem_limit > 0) mem += "/" + Tools::floating_humanizer((uint64_t)c.mem_limit);
+					mem += fmt::format(" ({:.0f}%)", c.mem_percent);
+				}
 				row += Theme::c("main_fg") + Tools::uresize(mem, (size_t)mem_w) + Theme::c("main_fg");
 			}
 			else {
