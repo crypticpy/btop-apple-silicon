@@ -1540,12 +1540,46 @@ namespace Docker {
 			return Tools::uresize(s, (size_t)(w - 1)) + (tty ? "~" : "…");
 		};
 
-		//? Column widths (image only when there's room; the box is normally full terminal width)
+		//? Compress the raw docker status into one tight token: running -> uptime ("29h", "2d", "<1s");
+		//? stopped -> the lowercased state word ("exited", "created", "paused").
+		auto status_short = [&](const auto& c) -> string {
+			string s = c.status;
+			if (s.empty()) return c.running ? "up" : "down";
+			if (auto p = s.find(" ("); p != string::npos) s.erase(p);   //? drop " (healthy)" etc.
+			if (not c.running) {
+				string w = s.substr(0, s.find(' '));
+				for (auto& ch : w) if (ch >= 'A' and ch <= 'Z') ch += 32;
+				return w;
+			}
+			if (s.rfind("Up ", 0) == 0) s.erase(0, 3);
+			string u;
+			if      (s.find("month") != string::npos) u = "mo";
+			else if (s.find("week")  != string::npos) u = "w";
+			else if (s.find("day")   != string::npos) u = "d";
+			else if (s.find("hour")  != string::npos) u = "h";
+			else if (s.find("min")   != string::npos) u = "m";
+			else if (s.find("sec")   != string::npos) u = "s";
+			if (u.empty()) return "up";
+			string num;
+			for (char ch : s) { if (ch >= '0' and ch <= '9') num += ch; else if (not num.empty()) break; }
+			if (num.empty()) num = (s.find("ess than") != string::npos) ? "<1" : "1";
+			return num + u;
+		};
+
+		//? Column widths. Names/images get generous caps so they stop truncating; MEM stays a tight grid;
+		//? STATUS (uptime/state) is right-anchored to the border on wide boxes so the table has a real right edge.
 		const bool show_img = inner_w >= 80;
-		const int name_w = clamp(inner_w / 5, 12, 30);
-		const int img_w  = show_img ? clamp(inner_w / 4, 12, 40) : 0;
+		const int name_w = clamp(inner_w * 3 / 10, 14, 48);
+		const int img_w  = show_img ? clamp(inner_w / 3, 16, 56) : 0;
 		const int cpu_w  = 8;
-		const int mem_w  = max(10, inner_w - 2 - name_w - img_w - cpu_w - 1);
+		int mem_w = max(10, inner_w - 2 - name_w - img_w - (cpu_w + 1));   //? MEM takes the rest by default
+		//? Carve a right-anchored STATUS column only when there's slack to spare *and* MEM keeps its 3-field
+		//? grid (>=24), so narrow boxes never mangle the MEM token just to make room for uptime.
+		const int want_status  = clamp(inner_w / 9, 10, 18);
+		const bool show_status = (mem_w - (want_status + 1)) >= 24;
+		const int status_w     = show_status ? want_status : 0;
+		if (show_status) mem_w = min(mem_w - (status_w + 1), 34);   //? cap so MEM doesn't sprawl; slack becomes the STATUS gutter
+		mem_w = max(10, mem_w);
 
 		//? Header
 		{
@@ -1553,6 +1587,8 @@ namespace Docker {
 			if (show_img) h += Tools::ljust("IMAGE", img_w);
 			h += Tools::rjust("CPU%", cpu_w) + " " + Tools::ljust("MEM", mem_w);
 			out += Mv::to(y + 1, x + 1) + h + Fx::ub + Theme::c("main_fg");
+			if (show_status)
+				out += Mv::to(y + 1, x + 1 + inner_w - status_w) + Theme::c("title") + Fx::b + Tools::rjust("STATUS", status_w) + Fx::ub + Theme::c("main_fg");
 		}
 
 		//? One row per container, clipped to the band height with a "+N more" tail
@@ -1599,6 +1635,11 @@ namespace Docker {
 				row += Theme::c("inactive_fg") + Tools::rjust("-", cpu_w) + " -" + Theme::c("main_fg");
 			}
 			out += Mv::to(y + 2 + i, x + 1) + Fx::ub + row;
+			if (show_status) {
+				string st = status_short(c);
+				if ((int)Tools::ulen(st) > status_w) st = Tools::uresize(st, (size_t)status_w);
+				out += Mv::to(y + 2 + i, x + 1 + inner_w - status_w) + Theme::c("inactive_fg") + Tools::rjust(st, status_w) + Theme::c("main_fg");
+			}
 		}
 		if (clipped) {
 			const int more = n - show_n;
