@@ -200,6 +200,8 @@ namespace Gpu {
 				Cpu::current_cpu.usage_watts = static_cast<float>(metrics.cpu_power_watts);
 			}
 			Cpu::soc_power_watts = metrics.soc_power_watts;
+			Cpu::cpu_power_watts = metrics.cpu_power_watts;
+			Cpu::gpu_power_watts = metrics.gpu_power_watts;
 			Cpu::ane_power_watts = metrics.ane_power_watts;
 			Cpu::dram_power_watts = metrics.dram_power_watts;
 			Cpu::thermal_pressure = metrics.thermal_pressure;

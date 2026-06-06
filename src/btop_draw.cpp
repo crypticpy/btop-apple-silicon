@@ -1245,6 +1245,138 @@ namespace Gpu {
 }
 #endif
 
+#ifdef GPU_SUPPORT
+namespace Soc {
+	int width_p = 100, height_p = 16;
+	int min_width = 40, min_height = 8;
+	int width = 0, height = 0, total_height = 0;
+	int x = 1, y = 1, b_x = 1, b_y = 1, b_width = 0, b_height = 0;
+	bool shown = false, redraw = true;
+	string box;
+
+	Draw::Graph trend_graph;
+	Draw::Meter wall_meter;
+	soc_info current_soc;
+	long long graph_max = 0;  //? Running full-scale for the trend graph, in deciwatts (auto-scaled like the Net box)
+
+	//* Maintain the SoC power trend-graph history from the shared Cpu:: telemetry globals
+	auto collect(bool no_update) -> soc_info& {
+		if (Runner::stopping or no_update) return current_soc;
+		const double w = Cpu::soc_power_watts;
+		current_soc.available = (w > 0.0 or Cpu::cpu_power_watts > 0.0);
+		current_soc.soc_power.push_back((long long)round(max(0.0, w) * 10.0));  // deciwatts
+		const size_t cap = (size_t)max(2 * width, 2 * min_width);
+		while (current_soc.soc_power.size() > cap) current_soc.soc_power.pop_front();
+		return current_soc;
+	}
+
+	string draw(const soc_info& soc, bool force_redraw, bool data_same) {
+		if (Runner::stopping) return "";
+		if (force_redraw) redraw = true;
+
+		auto tty_mode = Config::getB("tty_mode");
+		const string graph_symbol = (tty_mode ? "tty"s : Config::getS("graph_symbol_cpu"));
+		string out;
+		out.reserve(width * height);
+
+		const int inner_w = max(1, width - 2);
+		const int graph_height = max(1, height - 5);
+
+		auto wfmt = [](double w) { return fmt::format("{:.{}f}", w, (w < 100.0 ? 1 : 0)); };
+
+		//? Auto-scale the trend graph to the observed peak (floor 10W) with hysteresis, à la the Net box.
+		//? Without this the raw deciwatts would be read as percentages and saturate every bar.
+		{
+			const long long floor_dw = 100;  // 10 W minimum full-scale so idle power isn't a full graph
+			long long window_max = floor_dw;
+			for (const auto v : soc.soc_power) window_max = max(window_max, v);
+			if (window_max > graph_max or (graph_max > floor_dw and window_max < graph_max / 2)) {
+				graph_max = max(floor_dw, window_max);
+				redraw = true;
+			}
+		}
+
+		if (redraw) {
+			out += box;
+			trend_graph = Draw::Graph{inner_w, graph_height, "cpu", soc.soc_power, graph_symbol, false, true, graph_max};
+			wall_meter = Draw::Meter{clamp(inner_w / 5, 8, 22), "temp"};
+		}
+
+		//? SoC power trend graph (centerpiece)
+		out += Fx::ub + Mv::to(y + 1, x + 1) + trend_graph(soc.soc_power, data_same or redraw);
+
+		//? Current total overlaid at the top-right of the graph
+		{
+			const string lbl = "SoC " + wfmt(Cpu::soc_power_watts) + "W";
+			if ((int)lbl.size() + 3 < inner_w)
+				out += Mv::to(y + 1, x + width - (int)lbl.size() - 2) + Theme::c("title") + Fx::b + lbl + Fx::ub + Theme::c("main_fg");
+		}
+
+		int ry = y + 1 + graph_height;
+
+		//? Component power breakdown row, assembled left-to-right with a width guard
+		if (ry <= y + height - 2) {
+			int used = 0;
+			string row;
+			auto add = [&](int plain_len, const string& colored) {
+				if (used + plain_len <= inner_w) { row += colored; used += plain_len; }
+			};
+			auto comp = [&](const string& name, double w, const string& grad) {
+				const string v = wfmt(w);
+				const string plain = name + " " + v + "W";
+				const long long g = clamp((long long)round(w * 100.0 / 25.0), 0ll, 100ll);  // 25W ~ full scale
+				return std::pair<int, string>{ (int)plain.size() + 2,
+					Theme::c("main_fg") + Fx::b + name + Fx::ub + " " + Theme::g(grad).at(g) + v + Theme::c("main_fg") + "W  " };
+			};
+			auto a = comp("CPU", Cpu::cpu_power_watts, "cpu");   add(a.first, a.second);
+			auto b = comp("GPU", Cpu::gpu_power_watts, "cpu");   add(b.first, b.second);
+			auto c = comp("ANE", Cpu::ane_power_watts, "cached"); add(c.first, c.second);
+			auto d = comp("DRAM", Cpu::dram_power_watts, "cached"); add(d.first, d.second);
+			out += Mv::to(ry, x + 1) + Fx::ub + row;
+			ry++;
+		}
+
+		//? Wall power (vs adapter cap), battery flow and thermal state
+		if (ry <= y + height - 2) {
+			string row;
+			//? Wall power with meter scaled to the adapter rating (fallback 100W)
+			if (Cpu::wall_power_watts > 0.0) {
+				const int cap = Cpu::adapter_max_watts > 0 ? Cpu::adapter_max_watts : 100;
+				const long long pct = clamp((long long)round(Cpu::wall_power_watts * 100.0 / cap), 0ll, 100ll);
+				row += Theme::c("main_fg") + Fx::b + "Wall " + Fx::ub + wall_meter((int)pct) + " "
+					+ Theme::c("title") + wfmt(Cpu::wall_power_watts) + Theme::c("main_fg") + "W";
+				if (Cpu::adapter_max_watts > 0)
+					row += Theme::c("inactive_fg") + "/" + to_string(Cpu::adapter_max_watts) + "W" + Theme::c("main_fg");
+				row += "   ";
+			}
+			//? Battery flow: + charging, - discharging
+			if (std::abs(Cpu::battery_power_watts) >= 0.1) {
+				const bool chg = Cpu::battery_power_watts > 0.0;
+				row += Theme::c("main_fg") + Fx::b + "Batt " + Fx::ub
+					+ Theme::g(chg ? "used" : "temp").at(chg ? 30 : 70)
+					+ (chg ? "+" : "-") + wfmt(std::abs(Cpu::battery_power_watts)) + Theme::c("main_fg") + "W   ";
+			}
+			//? Thermal pressure state
+			{
+				string tname; string tcol;
+				switch (Cpu::thermal_pressure) {
+					case 0: tname = "Nominal";  tcol = Theme::c("main_fg"); break;
+					case 1: tname = "Fair";     tcol = Theme::g("cached").at(55); break;
+					case 2: tname = "Serious";  tcol = Theme::g("temp").at(80); break;
+					case 3: tname = "Critical"; tcol = Theme::g("temp").at(100); break;
+					default: tname = "Unknown"; tcol = Theme::c("inactive_fg"); break;
+				}
+				row += Theme::c("main_fg") + Fx::b + "Thermal " + Fx::ub + tcol + Fx::b + tname + Fx::ub + Theme::c("main_fg");
+			}
+			out += Mv::to(ry, x + 1) + Fx::ub + " " + row;
+		}
+
+		redraw = false;
+		return out + Fx::reset;
+	}
+}
+#endif
+
 namespace Mem {
 	int width_p = 45, height_p = 36;
 	int min_width = 36, min_height = 10;
@@ -2292,6 +2424,14 @@ namespace Draw {
 			using namespace Gpu;
 			total_height += 4 + gpu_b_height_offsets[shown_panels[i]];
 		}
+
+		Soc::box.clear();
+		Soc::shown = boxes.contains("soc");
+		//? Fixed-height SoC dashboard; computed once here so the cpu/mem/net/proc geometry below
+		//? (which subtracts Soc::total_height) and the Soc block itself agree on the value.
+		Soc::total_height = Soc::shown
+			? clamp(Soc::min_height + 3, Soc::min_height, max(Soc::min_height, Term::height - Cpu::min_height - 1))
+			: 0;
 	#endif
 		Mem::shown = boxes.contains("mem");
 		Net::shown = boxes.contains("net");
@@ -2310,8 +2450,8 @@ namespace Draw {
             const bool show_temp = (Config::getB("check_temp") and got_sensors);
 			width = round((double)Term::width * width_p / 100);
 		#ifdef GPU_SUPPORT
-			if (Gpu::shown != 0 and not (Mem::shown or Net::shown or Proc::shown)) {
-				height = Term::height - Gpu::total_height - gpus_extra_height;
+			if ((Gpu::shown != 0 or Soc::shown) and not (Mem::shown or Net::shown or Proc::shown)) {
+				height = Term::height - Gpu::total_height - Soc::total_height - gpus_extra_height;
 			} else {
 				height = max(8, (int)ceil((double)Term::height * (trim(boxes) == "cpu" ? 100 : height_p/(Gpu::shown+1) + (Gpu::shown != 0)*5) / 100));
 			}
@@ -2419,6 +2559,18 @@ namespace Draw {
 				b_height_vec[i] = height - 2;
 			}
 		}
+
+		//* Calculate and draw soc box outline (Apple Silicon SoC dashboard).
+		//* Stacks directly below the cpu+gpu region; mem/net/proc absorb its height below.
+		if (Soc::shown) {
+			using namespace Soc;
+			width = Term::width;
+			height = total_height;
+			x = 1;
+			y = 1 + Gpu::total_height + (not cpu_bottom) * Cpu::shown * Cpu::height;
+			b_x = x; b_y = y; b_width = width; b_height = height;
+			box = createBox(x, y, width, height, Theme::c("cpu_box"), true, "soc", "", 6);
+		}
 	#endif
 
 		//* Calculate and draw mem box outlines
@@ -2430,7 +2582,7 @@ namespace Draw {
 
 			width = round((double)Term::width * (Proc::shown ? width_p : 100) / 100);
 		#ifdef GPU_SUPPORT
-			height = ceil((double)Term::height * (100 - Net::height_p * Net::shown*4 / ((Gpu::shown != 0 and Cpu::shown) + 4)) / 100) - Cpu::height - Gpu::total_height;
+			height = ceil((double)Term::height * (100 - Net::height_p * Net::shown*4 / ((Gpu::shown != 0 and Cpu::shown) + 4)) / 100) - Cpu::height - Gpu::total_height - Soc::total_height;
 		#else
 			height = ceil((double)Term::height * (100 - Cpu::height_p * Cpu::shown - Net::height_p * Net::shown) / 100) + 1;
 		#endif
@@ -2439,7 +2591,7 @@ namespace Draw {
 		#ifdef GPU_SUPPORT
 				y = Term::height - height + 1 - (cpu_bottom ? Cpu::height : 0);
 			else
-				y = (cpu_bottom ? 1 : Cpu::height + 1) + Gpu::total_height;
+				y = (cpu_bottom ? 1 : Cpu::height + 1) + Gpu::total_height + Soc::total_height;
 		#else
 				y = Term::height - height + 1 - (cpu_bottom ? Cpu::height : 0);
 			else
@@ -2494,14 +2646,14 @@ namespace Draw {
 			using namespace Net;
 			width = round((double)Term::width * (Proc::shown ? width_p : 100) / 100);
 		#ifdef GPU_SUPPORT
-			height = Term::height - Cpu::height - Gpu::total_height - Mem::height;
+			height = Term::height - Cpu::height - Gpu::total_height - Soc::total_height - Mem::height;
 		#else
 			height = Term::height - Cpu::height - Mem::height;
 		#endif
 			x = (proc_left and Proc::shown) ? Term::width - width + 1 : 1;
 			if (mem_below_net and Mem::shown)
 			#ifdef GPU_SUPPORT
-				y = (cpu_bottom ? 1 : Cpu::height + 1) + Gpu::total_height;
+				y = (cpu_bottom ? 1 : Cpu::height + 1) + Gpu::total_height + Soc::total_height;
 			#else
 				y = cpu_bottom ? 1 : Cpu::height + 1;
 			#endif
@@ -2528,13 +2680,13 @@ namespace Draw {
 			using namespace Proc;
 			width = Term::width - (Mem::shown ? Mem::width : (Net::shown ? Net::width : 0));
 		#ifdef GPU_SUPPORT
-			height = Term::height - Cpu::height - Gpu::total_height;
+			height = Term::height - Cpu::height - Gpu::total_height - Soc::total_height;
 		#else
 			height = Term::height - Cpu::height;
 		#endif
 			x = proc_left ? 1 : Term::width - width + 1;
 		#ifdef GPU_SUPPORT
-			y = ((cpu_bottom and Cpu::shown) ? 1 : Cpu::height + 1) + Gpu::total_height;
+			y = ((cpu_bottom and Cpu::shown) ? 1 : Cpu::height + 1) + Gpu::total_height + Soc::total_height;
 		#else
 			y = (cpu_bottom and Cpu::shown) ? 1 : Cpu::height + 1;
 		#endif

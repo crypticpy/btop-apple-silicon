@@ -539,8 +539,11 @@ namespace Runner {
 					if (box.starts_with("gpu"))
 						gpu_panels.push_back(box.back()-'0');
 
+				//? The SoC dashboard is fed by the Apple Silicon telemetry collected in Gpu::collect()
+				const bool soc_shown = v_contains(conf.boxes, "soc"s);
+
 				vector<Gpu::gpu_info> gpus;
-				if (gpu_in_cpu_panel or not gpu_panels.empty()) {
+				if (gpu_in_cpu_panel or not gpu_panels.empty() or soc_shown) {
 					if (Global::debug) debug_timer("gpu", collect_begin);
 					gpus = Gpu::collect(conf.no_update);
 					if (Global::debug) debug_timer("gpu", collect_done);
@@ -592,6 +595,26 @@ namespace Runner {
 					}
 					catch (const std::exception& e) {
                         throw std::runtime_error("Gpu:: -> " + string{e.what()});
+					}
+				}
+
+				//? SOC dashboard (Apple Silicon)
+				if (soc_shown) {
+					try {
+						if (Global::debug) debug_timer("soc", collect_begin);
+
+						//? Start collect (maintains the trend-graph history from Cpu:: globals)
+						auto& soc = Soc::collect(conf.no_update);
+
+						if (Global::debug) debug_timer("soc", draw_begin);
+
+						//? Draw box
+						if (not pause_output) output += Soc::draw(soc, conf.force_redraw, conf.no_update);
+
+						if (Global::debug) debug_timer("soc", draw_done);
+					}
+					catch (const std::exception& e) {
+						throw std::runtime_error("Soc:: -> " + string{e.what()});
 					}
 				}
 			#endif

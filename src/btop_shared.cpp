@@ -37,6 +37,8 @@ namespace Cpu {
     std::vector<cpu_cluster> core_clusters;
 
     double soc_power_watts = 0.0;
+    double cpu_power_watts = 0.0;
+    double gpu_power_watts = 0.0;
     double ane_power_watts = 0.0;
     double dram_power_watts = 0.0;
     int    thermal_pressure = -1;

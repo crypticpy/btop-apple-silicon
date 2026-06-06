@@ -201,6 +201,29 @@ namespace Gpu {
 #endif
 }
 
+//? Apple Silicon SoC power/thermal dashboard box. Reuses the no-sudo telemetry already
+//? collected into the Cpu:: namespace globals (soc/cpu/ane/dram/wall power, thermal_pressure,
+//? per-cluster load); collect() only maintains the trend-graph history.
+namespace Soc {
+#ifdef GPU_SUPPORT
+	extern string box;
+	extern int x, y, width, height, min_width, min_height, total_height;
+	extern int b_x, b_y, b_width, b_height;
+	extern bool shown, redraw;
+
+	struct soc_info {
+		deque<long long> soc_power = {0};  // total SoC power history in deciwatts (W*10) for the trend graph
+		bool available = false;            // true once Apple Silicon telemetry has produced data
+	};
+
+	//* Append the latest SoC power sample to the trend history and return the shared info
+	auto collect(bool no_update = false) -> soc_info&;
+
+	//* Draw the SoC dashboard box
+	string draw(const soc_info& soc, bool force_redraw, bool data_same);
+#endif
+}
+
 namespace Cpu {
 	extern string box;
 	extern int x, y, width, height, min_width, min_height;
@@ -222,6 +245,8 @@ namespace Cpu {
 	//? Apple Silicon SoC power telemetry, refreshed each cycle from IOReport in the GPU collector.
 	//? All zero/-1 on platforms or machines where the IOReport energy model is unavailable.
 	extern double soc_power_watts;   // total compute power: CPU + GPU + ANE
+	extern double cpu_power_watts;   // CPU package power in watts (IOReport "CPU Energy")
+	extern double gpu_power_watts;   // GPU power in watts (IOReport "GPU Energy")
 	extern double ane_power_watts;   // Neural Engine power in watts
 	extern double dram_power_watts;  // DRAM power in watts (IOReport "DRAM")
 	extern int    thermal_pressure;  // NSProcessInfo thermalState: 0 nominal,1 fair,2 serious,3 critical; -1 unknown

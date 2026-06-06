@@ -285,6 +285,7 @@ namespace Menu {
 				"Available values are \"cpu mem net proc\".",
 			#ifdef GPU_SUPPORT
 				"Or \"gpu0\" through \"gpu5\" for GPU boxes.",
+				"Or \"soc\" for the Apple Silicon dashboard.",
 			#endif
 				"Separate values with whitespace.",
 				"",
