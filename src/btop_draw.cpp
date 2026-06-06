@@ -1706,11 +1706,12 @@ namespace Mem {
 
 			//? Mem graphs and meters
 			for (const auto& name : mem_names) {
-
+				//? (#11) "available" uses the neutral "cached" gradient: available≠free, so avoid the green "more=good" read.
+				const string grad = (name == "available") ? "cached" : name;
 				if (use_graphs)
-					mem_graphs[name] = Draw::Graph{mem_meter, graph_height, name, safeVal(mem.percent, name), graph_symbol};
+					mem_graphs[name] = Draw::Graph{mem_meter, graph_height, grad, safeVal(mem.percent, name), graph_symbol};
 				else
-					mem_meters[name] = Draw::Meter{mem_meter, name};
+					mem_meters[name] = Draw::Meter{mem_meter, grad};
 			}
 			//? Memory pressure meter/graph (macOS) — "used" gradient so it runs green->red
 			if (not safeVal(mem.percent, "pressure"s).empty()) {
