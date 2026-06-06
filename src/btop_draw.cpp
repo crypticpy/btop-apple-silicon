@@ -1355,7 +1355,7 @@ namespace Soc {
 	Draw::Meter cpu_meter, gpu_meter, ane_meter, dram_meter;  //? component bars, each auto-ranged to its own peak
 	soc_info current_soc;
 	long long graph_max = 0;  //? Running full-scale for the trend sparkline, in deciwatts (auto-scaled like the Net box)
-	double peak_cpu = 10.0, peak_gpu = 10.0, peak_ane = 3.0, peak_dram = 3.0;  //? running per-component full-scales (watts)
+	double peak_shared = 10.0;  //? single shared full-scale (watts) for all component bars: grow fast, decay slow
 
 	//* Maintain the SoC power trend-graph history from the shared Cpu:: telemetry globals
 	auto collect(bool no_update) -> soc_info& {
@@ -1383,13 +1383,15 @@ namespace Soc {
 		const string up = tty ? "^" : "↑";
 		auto wfmt = [](double w) { return fmt::format("{:.{}f}", w, (w < 100.0 ? 1 : 0)); };
 
-		//? Each component bar auto-ranges to its own observed peak (grow fast, decay slow) so a quiet ANE
-		//? and a busy CPU are both legible instead of all four riding one shared 25W scale.
-		auto autoscale = [](double w, double& peak, double floor_w) -> int {
-			peak = max({peak, w, floor_w});
-			if (peak > floor_w and w < peak * 0.4) peak = max(floor_w, peak * 0.95);  // slow decay toward the floor
-			return (int)clamp((long long)round(w * 100.0 / peak), 0ll, 100ll);
-		};
+		//? All four component bars share ONE full-scale (grow fast, decay slow) so bar *length* is comparable
+		//? across components: a busy CPU reads long and a quiet ANE reads short, matching the watt readout
+		//? beside each bar. (Per-component scaling made a maxed 24W CPU and a maxed 3W DRAM look identical.)
+		{
+			const double cur = max({Cpu::cpu_power_watts, Cpu::gpu_power_watts, Cpu::ane_power_watts, Cpu::dram_power_watts, 0.0});
+			peak_shared = max({peak_shared, cur, 10.0});
+			if (peak_shared > 10.0 and cur < peak_shared * 0.4) peak_shared = max(10.0, peak_shared * 0.95);  // slow decay
+		}
+		auto comp_pct = [&](double w) { return (int)clamp((long long)llround(w * 100.0 / peak_shared), 0ll, 100ll); };
 
 		//? Auto-scale the total-power sparkline to the observed peak (floor 10W) with hysteresis, a la the Net box.
 		{
@@ -1402,10 +1404,15 @@ namespace Soc {
 			}
 		}
 
-		const string soc_lbl = "SoC " + wfmt(Cpu::soc_power_watts) + "W ";
-		const int spark_w = max(8, inner_w - (int)soc_lbl.size());
-		const int comp_meter_w = max(10, inner_w - 22);
-		const int wall_meter_w = max(10, inner_w - 24);
+		const string soc_val = wfmt(Cpu::soc_power_watts);
+		const string soc_lbl = "SoC " + soc_val + "W";
+		//? Cap the bars so the watt value stays close to its label (no 150-col eye-travel) and so bar length,
+		//? on the shared scale, actually ranks the components. Wall shares the component width + value column.
+		const int comp_meter_w = clamp(inner_w - 22, 10, 46);
+		const int wall_meter_w = comp_meter_w;
+		const int val_col_end  = comp_meter_w + 12;  //? offset from x+1 to the right edge of the "NN.NW" value column
+		const string peak_lbl  = up + wfmt(graph_max / 10.0) + "W";   //? trend full-scale readout
+		const int spark_w = clamp(val_col_end - (int)soc_lbl.size() - 12, 8, 28);
 
 		if (redraw) {
 			out += box;
@@ -1419,26 +1426,27 @@ namespace Soc {
 
 		int ry = y + 1;
 
-		//? Header: total SoC power with a height-1 trend sparkline filling the rest of the row.
+		//? Header: bold hero total, a compact trend sparkline, and a right-aligned full-scale readout
+		//? whose "W" lines up with the component value column below.
 		if (ry <= bottom) {
-			out += Mv::to(ry, x + 1) + Fx::ub + Theme::c("title") + Fx::b + soc_lbl + Fx::ub
-				+ trend_graph(soc.soc_power, data_same or redraw) + Theme::c("main_fg");
+			out += Mv::to(ry, x + 1) + Fx::ub + Fx::b + Theme::c("title") + "SoC " + soc_val + Fx::ub + Theme::c("main_fg") + "W";
+			out += Mv::to(ry, x + 1 + (int)soc_lbl.size() + 2) + trend_graph(soc.soc_power, data_same or redraw);
+			const int peak_vis = (int)peak_lbl.size() - (tty ? 0 : 2);  // "↑" is 3 bytes / 1 column
+			out += Mv::to(ry, x + 1 + val_col_end - peak_vis) + Theme::c("inactive_fg") + peak_lbl + Theme::c("main_fg");
 			ry++;
 		}
 
-		//? Component power bars, each scaled to its own running peak; the trailing up-arrow marks that full-scale.
-		auto comp_row = [&](const string& name, double w, double& peak, double floor_w, Draw::Meter& m) {
+		//? Component power bars on one shared scale; the watt value sits in a fixed column right of each bar.
+		auto comp_row = [&](const string& name, double w, Draw::Meter& m) {
 			if (ry > bottom) return;
-			const int pct = autoscale(w, peak, floor_w);
 			out += Mv::to(ry, x + 1) + Theme::c("main_fg") + Fx::b + name + Fx::ub + " "
-				+ m(pct) + " " + Theme::c("title") + rjust(wfmt(w), 5) + Theme::c("main_fg") + "W"
-				+ Theme::c("inactive_fg") + " " + up + wfmt(peak) + "W" + Theme::c("main_fg");
+				+ m(comp_pct(w)) + " " + Theme::c("title") + rjust(wfmt(w), 5) + Theme::c("main_fg") + "W";
 			ry++;
 		};
-		comp_row("CPU ", Cpu::cpu_power_watts,  peak_cpu,  10.0, cpu_meter);
-		comp_row("GPU ", Cpu::gpu_power_watts,  peak_gpu,  10.0, gpu_meter);
-		comp_row("ANE ", Cpu::ane_power_watts,  peak_ane,   3.0, ane_meter);
-		comp_row("DRAM", Cpu::dram_power_watts, peak_dram,  3.0, dram_meter);
+		comp_row("CPU ", Cpu::cpu_power_watts,  cpu_meter);
+		comp_row("GPU ", Cpu::gpu_power_watts,  gpu_meter);
+		comp_row("ANE ", Cpu::ane_power_watts,  ane_meter);
+		comp_row("DRAM", Cpu::dram_power_watts, dram_meter);
 
 		//? Blank separator before the system-power line, when there is room to spare.
 		if (ry < bottom) ry++;
@@ -1448,7 +1456,7 @@ namespace Soc {
 			const int cap = Cpu::adapter_max_watts > 0 ? Cpu::adapter_max_watts : 100;
 			const int pct = (int)clamp((long long)round(Cpu::wall_power_watts * 100.0 / cap), 0ll, 100ll);
 			out += Mv::to(ry, x + 1) + Theme::c("main_fg") + Fx::b + "Wall " + Fx::ub + wall_meter(pct) + " "
-				+ Theme::c("title") + wfmt(Cpu::wall_power_watts) + Theme::c("main_fg") + "W";
+				+ Theme::c("title") + rjust(wfmt(Cpu::wall_power_watts), 5) + Theme::c("main_fg") + "W";
 			if (Cpu::adapter_max_watts > 0)
 				out += Theme::c("inactive_fg") + " / " + to_string(Cpu::adapter_max_watts) + "W" + Theme::c("main_fg");
 			ry++;
@@ -1460,14 +1468,14 @@ namespace Soc {
 			if (std::abs(Cpu::battery_power_watts) >= 0.1) {
 				const bool chg = Cpu::battery_power_watts > 0.0;
 				row += Theme::c("main_fg") + Fx::b + "Batt " + Fx::ub
-					+ Theme::g(chg ? "used" : "temp").at(chg ? 30 : 70)
+					+ Theme::g(chg ? "free" : "available").at(60)  //? charging reads green, draining reads amber
 					+ (chg ? "+" : "-") + wfmt(std::abs(Cpu::battery_power_watts)) + Theme::c("main_fg") + "W    ";
 			}
 			//? Thermal pressure - severity as glyph weight and color (CVD-safe).
 			{
 				string tname, tcol, tgly;
 				switch (Cpu::thermal_pressure) {
-					case 0: tname = "Nominal";  tcol = Theme::c("main_fg");       tgly = tty ? "." : "·"; break;
+					case 0: tname = "Nominal";  tcol = Theme::c("main_fg");       tgly = tty ? "v" : "▿"; break;
 					case 1: tname = "Fair";     tcol = Theme::g("cached").at(55); tgly = tty ? "^" : "▴"; break;
 					case 2: tname = "Serious";  tcol = Theme::g("temp").at(80);   tgly = tty ? "!" : "▲"; break;
 					case 3: tname = "Critical"; tcol = Theme::g("temp").at(100);  tgly = tty ? "!!" : "⚠"; break;
