@@ -287,6 +287,9 @@ namespace Menu {
 				"Or \"gpu0\" through \"gpu5\" for GPU boxes.",
 				"Or \"soc\" for the Apple Silicon dashboard.",
 			#endif
+			#ifdef __APPLE__
+				"Or \"docker\" for the container panel.",
+			#endif
 				"Separate values with whitespace.",
 				"",
 				"Toggle between presets with key \"p\"."},

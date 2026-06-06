@@ -224,6 +224,44 @@ namespace Soc {
 #endif
 }
 
+//? Apple Silicon / macOS Docker container panel. Collection is asynchronous (the
+//? `docker stats` CLI blocks ~2s), so collect() only hands back the latest snapshot
+//? produced by a std::future poller; see osx/btop_collect.cpp.
+namespace Docker {
+#ifdef __APPLE__
+	extern string box;
+	extern int x, y, width, height, min_width, min_height, total_height;
+	extern int b_x, b_y, b_width, b_height;
+	extern bool shown, redraw;
+
+	struct container {
+		string name;
+		string image;
+		string state;        // "running", "exited", ...
+		string health;       // "healthy"/"unhealthy"/"" from the ps status string
+		string status;       // raw "Up 29 hours (healthy)"
+		double cpu_percent = 0.0;
+		double mem_percent = 0.0;
+		long long mem_used = 0;   // bytes
+		long long mem_limit = 0;  // bytes
+		bool running = false;
+		bool has_stats = false;   // true once a `docker stats` sample has merged in
+	};
+
+	struct docker_info {
+		vector<container> containers;
+		bool available = false;   // true when the daemon answered
+		string error;             // human-readable reason when unavailable
+	};
+
+	//* Return the latest container snapshot, launching/harvesting the async poller
+	auto collect(bool no_update = false) -> docker_info&;
+
+	//* Draw the Docker container box
+	string draw(const docker_info& dock, bool force_redraw, bool data_same);
+#endif
+}
+
 namespace Cpu {
 	extern string box;
 	extern int x, y, width, height, min_width, min_height;

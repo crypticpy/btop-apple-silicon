@@ -618,6 +618,28 @@ namespace Runner {
 					}
 				}
 			#endif
+
+			#ifdef __APPLE__
+				//? DOCKER container panel (Apple Silicon / macOS)
+				if (v_contains(conf.boxes, "docker"s)) {
+					try {
+						if (Global::debug) debug_timer("docker", collect_begin);
+
+						//? Start collect (async; returns the latest snapshot without blocking)
+						auto& dock = Docker::collect(conf.no_update);
+
+						if (Global::debug) debug_timer("docker", draw_begin);
+
+						//? Draw box
+						if (not pause_output) output += Docker::draw(dock, conf.force_redraw, conf.no_update);
+
+						if (Global::debug) debug_timer("docker", draw_done);
+					}
+					catch (const std::exception& e) {
+						throw std::runtime_error("Docker:: -> " + string{e.what()});
+					}
+				}
+			#endif
 				//? MEM
 				if (v_contains(conf.boxes, "mem")) {
 					try {

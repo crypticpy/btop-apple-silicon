@@ -47,8 +47,11 @@ tab-size = 4
 #include <stdexcept>
 #include <utility>
 
+#include <cctype>
 #include <cmath>
+#include <cstdio>
 #include <fstream>
+#include <future>
 #include <mutex>
 #include <numeric>
 #include <ranges>
@@ -1776,3 +1779,145 @@ namespace Tools {
 		return 0.0;
 	}
 }  // namespace Tools
+
+namespace Docker {
+	//? Asynchronous Docker collection. `docker stats --no-stream` blocks ~2s, so the
+	//? CLI is polled on a std::future and collect() only harvests/relaunches it; the
+	//? ~2s call duration naturally rate-limits polling. clean_quit()'s quick_exit skips
+	//? the (otherwise blocking) static future destructor, so shutdown never hangs.
+	docker_info current_docker;
+	std::future<docker_info> poll_future;
+
+	namespace {
+		//* Resolve the docker binary path once (PATH fallback for unusual installs)
+		const string& docker_bin() {
+			static const string bin = []() -> string {
+				for (const char* p : {"/usr/local/bin/docker", "/opt/homebrew/bin/docker", "/usr/bin/docker"})
+					if (access(p, X_OK) == 0) return string{p};
+				return "docker"s;
+			}();
+			return bin;
+		}
+
+		//* Run <cmd>, capture stdout into <out>; returns false if the command failed to run or exited non-zero
+		bool run_cmd(const string& cmd, string& out) {
+			out.clear();
+			FILE* pipe = popen(cmd.c_str(), "r");
+			if (pipe == nullptr) return false;
+			std::array<char, 4096> buf{};
+			size_t n = 0;
+			while ((n = fread(buf.data(), 1, buf.size(), pipe)) > 0) out.append(buf.data(), n);
+			return pclose(pipe) == 0;
+		}
+
+		//* Split a single line on tab, preserving empty trailing fields
+		vector<string> tab_split(const string& line) {
+			vector<string> out;
+			size_t start = 0, pos;
+			while ((pos = line.find('\t', start)) != string::npos) {
+				out.push_back(line.substr(start, pos - start));
+				start = pos + 1;
+			}
+			out.push_back(line.substr(start));
+			return out;
+		}
+
+		//* "0.77%" -> 0.77
+		double parse_pct(std::string_view sv) {
+			string s{Tools::trim(sv)};
+			if (not s.empty() and s.back() == '%') s.pop_back();
+			try { return std::stod(s); } catch (...) { return 0.0; }
+		}
+
+		//* "2.362GiB" / "146.1MiB" / "5GiB" / "1.5kB" -> bytes (handles binary *iB and decimal *B units)
+		long long parse_bytes(std::string_view sv) {
+			string s{Tools::trim(sv)};
+			if (s.empty()) return 0;
+			size_t i = 0;
+			while (i < s.size() and (std::isdigit((unsigned char)s[i]) or s[i] == '.')) ++i;
+			double num = 0.0;
+			try { num = std::stod(s.substr(0, i)); } catch (...) { return 0; }
+			const string unit = s.substr(i);
+			const bool binary = unit.find('i') != string::npos;  // GiB/MiB/KiB
+			const double base = binary ? 1024.0 : 1000.0;
+			double mult = 1.0;
+			switch (unit.empty() ? 'B' : (char)std::toupper((unsigned char)unit[0])) {
+				case 'K': mult = base; break;
+				case 'M': mult = base * base; break;
+				case 'G': mult = base * base * base; break;
+				case 'T': mult = base * base * base * base; break;
+				default:  mult = 1.0; break;  // "B"
+			}
+			return (long long)(num * mult);
+		}
+
+		//* Worker run on a std::future: query the docker CLI and build a snapshot
+		docker_info poll_docker() {
+			docker_info info;
+			const string& bin = docker_bin();
+			string out;
+
+			//? List running containers (also confirms the daemon answered)
+			const string ps_cmd = bin + " ps --no-trunc --format '{{.Names}}\t{{.Image}}\t{{.Status}}\t{{.State}}' 2>/dev/null";
+			if (not run_cmd(ps_cmd, out)) {
+				info.available = false;
+				info.error = "Docker daemon not reachable";
+				return info;
+			}
+			info.available = true;
+			for (const auto& line : Tools::ssplit(out, '\n')) {
+				const auto f = tab_split(line);
+				if (f.size() < 4) continue;
+				container c;
+				c.name = f[0];
+				c.image = f[1];
+				c.status = f[2];
+				c.state = f[3];
+				c.running = (c.state == "running");
+				if (c.status.find("(healthy)") != string::npos) c.health = "healthy";
+				else if (c.status.find("(unhealthy)") != string::npos) c.health = "unhealthy";
+				else if (c.status.find("(starting)") != string::npos) c.health = "starting";
+				info.containers.push_back(std::move(c));
+			}
+			if (info.containers.empty()) return info;
+
+			//? Merge per-container CPU / memory from a single (blocking) stats sample
+			const string stats_cmd = bin + " stats --no-stream --no-trunc --format '{{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}\t{{.MemPerc}}' 2>/dev/null";
+			if (run_cmd(stats_cmd, out)) {
+				for (const auto& line : Tools::ssplit(out, '\n')) {
+					const auto f = tab_split(line);
+					if (f.size() < 4) continue;
+					for (auto& c : info.containers) {
+						if (c.name != f[0]) continue;
+						c.cpu_percent = parse_pct(f[1]);
+						if (const auto slash = f[2].find('/'); slash != string::npos) {
+							c.mem_used = parse_bytes(f[2].substr(0, slash));
+							c.mem_limit = parse_bytes(f[2].substr(slash + 1));
+						}
+						c.mem_percent = parse_pct(f[3]);
+						c.has_stats = true;
+						break;
+					}
+				}
+			}
+			return info;
+		}
+	}  // namespace
+
+	auto collect([[maybe_unused]] bool no_update) -> docker_info& {
+		if (Global::quitting or no_update) return current_docker;
+
+		//? Harvest a finished poll
+		if (poll_future.valid()
+			and poll_future.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready) {
+			try { current_docker = poll_future.get(); }
+			catch (...) { /* keep previous snapshot on failure */ }
+		}
+		//? Launch the next poll if none is in flight (call duration self-throttles to ~2s)
+		if (not poll_future.valid()) {
+			try { poll_future = std::async(std::launch::async, poll_docker); }
+			catch (...) { /* thread unavailable; retry next cycle */ }
+		}
+		return current_docker;
+	}
+}  // namespace Docker

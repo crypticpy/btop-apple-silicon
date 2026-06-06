@@ -48,6 +48,9 @@ namespace Config {
 #ifdef GPU_SUPPORT
 		,"gpu0", "gpu1", "gpu2", "gpu3", "gpu4", "gpu5", "soc"
 #endif
+#ifdef __APPLE__
+		,"docker"
+#endif
 		};
 	const vector<string> temp_scales = { "celsius", "fahrenheit", "kelvin", "rankine" };
 #ifdef __linux__

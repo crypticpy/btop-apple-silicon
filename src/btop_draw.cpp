@@ -1377,6 +1377,105 @@ namespace Soc {
 }
 #endif
 
+namespace Docker {
+#ifdef __APPLE__
+	int width_p = 100, height_p = 16;
+	int min_width = 40, min_height = 8;
+	int width = 0, height = 0, total_height = 0;
+	int x = 1, y = 1, b_x = 1, b_y = 1, b_width = 0, b_height = 0;
+	bool shown = false, redraw = true;
+	string box;
+
+	string draw(const docker_info& dock, bool force_redraw, [[maybe_unused]] bool data_same) {
+		if (Runner::stopping) return "";
+		if (force_redraw) redraw = true;
+		string out;
+		out.reserve(width * height);
+
+		const int inner_w = max(1, width - 2);
+		const int inner_h = max(1, height - 2);
+
+		if (redraw) out += box;
+
+		//? Blank the interior (rows scroll/shrink as the container set changes)
+		for (int r = 0; r < inner_h; ++r)
+			out += Mv::to(y + 1 + r, x + 1) + Fx::ub + string((size_t)inner_w, ' ');
+
+		//? Non-table states: still warming up, daemon unreachable, or nothing running
+		if (not dock.available or dock.containers.empty()) {
+			string msg;
+			if (not dock.available and dock.error.empty()) msg = "Querying Docker…";
+			else if (not dock.available) msg = dock.error;
+			else msg = "No running containers";
+			const int row = y + 1 + inner_h / 2;
+			const int col = x + 1 + max(0, (inner_w - (int)Tools::ulen(msg)) / 2);
+			out += Mv::to(row, col) + Theme::c("inactive_fg") + msg + Theme::c("main_fg");
+			redraw = false;
+			return out + Fx::reset;
+		}
+
+		//? Column widths (image only when there's room; the box is normally full terminal width)
+		const bool show_img = inner_w >= 80;
+		const int name_w = clamp(inner_w / 5, 12, 30);
+		const int img_w  = show_img ? clamp(inner_w / 4, 12, 40) : 0;
+		const int cpu_w  = 8;
+		const int mem_w  = max(10, inner_w - 2 - name_w - img_w - cpu_w - 1);
+
+		//? Header
+		{
+			string h = Theme::c("title") + Fx::b + "  " + Tools::ljust("NAME", name_w);
+			if (show_img) h += Tools::ljust("IMAGE", img_w);
+			h += Tools::rjust("CPU%", cpu_w) + " " + Tools::ljust("MEM", mem_w);
+			out += Mv::to(y + 1, x + 1) + h + Fx::ub + Theme::c("main_fg");
+		}
+
+		//? One row per container, clipped to the band height with a "+N more" tail
+		const int rows_avail = inner_h - 1;  // header consumes one
+		const int n = (int)dock.containers.size();
+		const bool clipped = n > rows_avail;
+		const int show_n = clipped ? max(0, rows_avail - 1) : n;
+
+		for (int i = 0; i < show_n; ++i) {
+			const auto& c = dock.containers[i];
+			//? State dot: green running, yellow starting/unhealthy, red otherwise
+			string dot_col = Theme::c("inactive_fg");
+			if (c.running and c.health == "unhealthy") dot_col = Theme::g("temp").at(80);
+			else if (c.running and c.health == "starting") dot_col = Theme::g("temp").at(55);
+			else if (c.running) dot_col = Theme::g("cpu").at(15);
+			else dot_col = Theme::g("temp").at(95);
+
+			//? Justify only plain text (ulen counts no ANSI escapes); colors are wrapped around it.
+			string row = dot_col + "●" + " " + Theme::c("main_fg")
+				+ Tools::ljust(Tools::uresize(c.name, name_w - 1), name_w - 1) + " ";
+			if (show_img)
+				row += Theme::c("inactive_fg") + Tools::ljust(Tools::uresize(c.image, img_w - 1), img_w - 1) + " ";
+
+			if (c.has_stats) {
+				const long long cg = clamp((long long)llround(c.cpu_percent), 0ll, 100ll);
+				row += Theme::g("cpu").at(cg) + Tools::rjust(fmt::format("{:.1f}", c.cpu_percent) + "%", cpu_w) + " ";
+				//? Build mem as plain text so it can be safely truncated, then color it once
+				string mem = Tools::floating_humanizer((uint64_t)c.mem_used);
+				if (c.mem_limit > 0) mem += "/" + Tools::floating_humanizer((uint64_t)c.mem_limit);
+				mem += fmt::format(" ({:.0f}%)", c.mem_percent);
+				row += Theme::c("main_fg") + Tools::uresize(mem, (size_t)mem_w) + Theme::c("main_fg");
+			}
+			else {
+				row += Theme::c("inactive_fg") + Tools::rjust("-", cpu_w) + " -" + Theme::c("main_fg");
+			}
+			out += Mv::to(y + 2 + i, x + 1) + Fx::ub + row;
+		}
+		if (clipped) {
+			const int more = n - show_n;
+			out += Mv::to(y + 2 + show_n, x + 1) + Theme::c("inactive_fg") + Fx::b
+				+ "  +" + to_string(more) + " more container" + (more == 1 ? "" : "s") + Fx::ub + Theme::c("main_fg");
+		}
+
+		redraw = false;
+		return out + Fx::reset;
+	}
+#endif
+}
+
 namespace Mem {
 	int width_p = 45, height_p = 36;
 	int min_width = 36, min_height = 10;
@@ -2432,6 +2531,22 @@ namespace Draw {
 		Soc::total_height = Soc::shown
 			? clamp(Soc::min_height + 3, Soc::min_height, max(Soc::min_height, Term::height - Cpu::min_height - 1))
 			: 0;
+
+	#ifdef __APPLE__
+		Docker::box.clear();
+		Docker::shown = boxes.contains("docker");
+		//? Fixed-height Docker band, same vertical-stack treatment as the SoC box above it.
+		Docker::total_height = Docker::shown
+			? clamp(Docker::min_height + 3, Docker::min_height, max(Docker::min_height, Term::height - Cpu::min_height - 1))
+			: 0;
+	#endif
+		//? Combined height of the Apple-Silicon vertical bands (SoC + Docker) that sit below the
+		//? cpu/gpu region; mem/net/proc subtract this and offset their y by it.
+		const int bands_height = Soc::total_height
+	#ifdef __APPLE__
+			+ Docker::total_height
+	#endif
+			;
 	#endif
 		Mem::shown = boxes.contains("mem");
 		Net::shown = boxes.contains("net");
@@ -2450,10 +2565,12 @@ namespace Draw {
             const bool show_temp = (Config::getB("check_temp") and got_sensors);
 			width = round((double)Term::width * width_p / 100);
 		#ifdef GPU_SUPPORT
-			if ((Gpu::shown != 0 or Soc::shown) and not (Mem::shown or Net::shown or Proc::shown)) {
-				height = Term::height - Gpu::total_height - Soc::total_height - gpus_extra_height;
+			if ((Gpu::shown != 0 or bands_height > 0) and not (Mem::shown or Net::shown or Proc::shown)) {
+				height = Term::height - Gpu::total_height - bands_height - gpus_extra_height;
 			} else {
-				height = max(8, (int)ceil((double)Term::height * (trim(boxes) == "cpu" ? 100 : height_p/(Gpu::shown+1) + (Gpu::shown != 0)*5) / 100));
+				//? Carve the fixed soc/docker bands out of cpu's share too (gpu bands already shrink cpu
+				//? via the /(Gpu::shown+1) divisor; without this the proportional mem/net height goes negative).
+				height = max(8, (int)ceil((double)(Term::height - bands_height) * (trim(boxes) == "cpu" ? 100 : height_p/(Gpu::shown+1) + (Gpu::shown != 0)*5) / 100));
 			}
 			if (height <= Term::height-gpus_extra_height) height += gpus_extra_height;
 		#else
@@ -2571,6 +2688,20 @@ namespace Draw {
 			b_x = x; b_y = y; b_width = width; b_height = height;
 			box = createBox(x, y, width, height, Theme::c("cpu_box"), true, "soc", "", 6);
 		}
+
+	#ifdef __APPLE__
+		//* Calculate and draw docker box outline (container panel).
+		//* Stacks below the SoC band; mem/net/proc absorb its height via bands_height.
+		if (Docker::shown) {
+			using namespace Docker;
+			width = Term::width;
+			height = total_height;
+			x = 1;
+			y = 1 + Gpu::total_height + Soc::total_height + (not cpu_bottom) * Cpu::shown * Cpu::height;
+			b_x = x; b_y = y; b_width = width; b_height = height;
+			box = createBox(x, y, width, height, Theme::c("proc_box"), true, "docker", "", 0);
+		}
+	#endif
 	#endif
 
 		//* Calculate and draw mem box outlines
@@ -2582,7 +2713,8 @@ namespace Draw {
 
 			width = round((double)Term::width * (Proc::shown ? width_p : 100) / 100);
 		#ifdef GPU_SUPPORT
-			height = ceil((double)Term::height * (100 - Net::height_p * Net::shown*4 / ((Gpu::shown != 0 and Cpu::shown) + 4)) / 100) - Cpu::height - Gpu::total_height - Soc::total_height;
+			height = ceil((double)Term::height * (100 - Net::height_p * Net::shown*4 / ((Gpu::shown != 0 and Cpu::shown) + 4)) / 100) - Cpu::height - Gpu::total_height - bands_height;
+			height = max(min_height, height);  // floor: fixed bands can otherwise drive this <=0 and throw
 		#else
 			height = ceil((double)Term::height * (100 - Cpu::height_p * Cpu::shown - Net::height_p * Net::shown) / 100) + 1;
 		#endif
@@ -2591,7 +2723,7 @@ namespace Draw {
 		#ifdef GPU_SUPPORT
 				y = Term::height - height + 1 - (cpu_bottom ? Cpu::height : 0);
 			else
-				y = (cpu_bottom ? 1 : Cpu::height + 1) + Gpu::total_height + Soc::total_height;
+				y = (cpu_bottom ? 1 : Cpu::height + 1) + Gpu::total_height + bands_height;
 		#else
 				y = Term::height - height + 1 - (cpu_bottom ? Cpu::height : 0);
 			else
@@ -2646,14 +2778,15 @@ namespace Draw {
 			using namespace Net;
 			width = round((double)Term::width * (Proc::shown ? width_p : 100) / 100);
 		#ifdef GPU_SUPPORT
-			height = Term::height - Cpu::height - Gpu::total_height - Soc::total_height - Mem::height;
+			height = Term::height - Cpu::height - Gpu::total_height - bands_height - Mem::height;
+			height = max(min_height, height);  // floor: fixed bands can otherwise drive this <=0 and throw
 		#else
 			height = Term::height - Cpu::height - Mem::height;
 		#endif
 			x = (proc_left and Proc::shown) ? Term::width - width + 1 : 1;
 			if (mem_below_net and Mem::shown)
 			#ifdef GPU_SUPPORT
-				y = (cpu_bottom ? 1 : Cpu::height + 1) + Gpu::total_height + Soc::total_height;
+				y = (cpu_bottom ? 1 : Cpu::height + 1) + Gpu::total_height + bands_height;
 			#else
 				y = cpu_bottom ? 1 : Cpu::height + 1;
 			#endif
@@ -2680,13 +2813,14 @@ namespace Draw {
 			using namespace Proc;
 			width = Term::width - (Mem::shown ? Mem::width : (Net::shown ? Net::width : 0));
 		#ifdef GPU_SUPPORT
-			height = Term::height - Cpu::height - Gpu::total_height - Soc::total_height;
+			height = Term::height - Cpu::height - Gpu::total_height - bands_height;
+			height = max(min_height, height);  // floor: fixed bands can otherwise drive this <=0 and throw
 		#else
 			height = Term::height - Cpu::height;
 		#endif
 			x = proc_left ? 1 : Term::width - width + 1;
 		#ifdef GPU_SUPPORT
-			y = ((cpu_bottom and Cpu::shown) ? 1 : Cpu::height + 1) + Gpu::total_height + Soc::total_height;
+			y = ((cpu_bottom and Cpu::shown) ? 1 : Cpu::height + 1) + Gpu::total_height + bands_height;
 		#else
 			y = (cpu_bottom and Cpu::shown) ? 1 : Cpu::height + 1;
 		#endif
