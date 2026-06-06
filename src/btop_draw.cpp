@@ -1416,13 +1416,16 @@ namespace Soc {
 
 		const string soc_val = wfmt(Cpu::soc_power_watts);
 		const string soc_lbl = "SoC " + soc_val + "W";
+		//? Fixed visible width of "SoC NN.NW" (max 9). Pinning it keeps the watt value, the gap, and the
+		//? trend graph from jittering or leaving a stale trailing glyph when the value narrows between frames.
+		const int hdr_w = 9;
 		//? Cap the bars so the watt value stays close to its label (no 150-col eye-travel) and so bar length,
 		//? on the shared scale, actually ranks the components. Wall shares the component width + value column.
 		const int comp_meter_w = clamp(inner_w - 22, 10, 46);
 		const int wall_meter_w = comp_meter_w;
 		const int val_col_end  = comp_meter_w + 12;  //? offset from x+1 to the right edge of the "NN.NW" value column
 		const string peak_lbl  = up + wfmt(graph_max / 10.0) + "W";   //? trend full-scale readout
-		const int spark_w = clamp(val_col_end - (int)soc_lbl.size() - 12, 8, 28);
+		const int spark_w = clamp(val_col_end - hdr_w - 12, 8, 28);
 
 		if (redraw) {
 			out += box;
@@ -1439,8 +1442,9 @@ namespace Soc {
 		//? Header: bold hero total, a compact trend sparkline, and a right-aligned full-scale readout
 		//? whose "W" lines up with the component value column below.
 		if (ry <= bottom) {
-			out += Mv::to(ry, x + 1) + Fx::ub + Fx::b + Theme::c("title") + "SoC " + soc_val + Fx::ub + Theme::c("main_fg") + "W";
-			out += Mv::to(ry, x + 1 + (int)soc_lbl.size() + 2) + trend_graph(soc.soc_power, data_same or redraw);
+			out += Mv::to(ry, x + 1) + Fx::ub + Fx::b + Theme::c("title") + "SoC " + soc_val + Fx::ub + Theme::c("main_fg") + "W"
+				+ string(max(0, hdr_w + 2 - (int)soc_lbl.size()), ' ');
+			out += Mv::to(ry, x + 1 + hdr_w + 2) + trend_graph(soc.soc_power, data_same or redraw);
 			const int peak_vis = (int)peak_lbl.size() - (tty ? 0 : 2);  // "↑" is 3 bytes / 1 column
 			out += Mv::to(ry, x + 1 + val_col_end - peak_vis) + Theme::c("inactive_fg") + peak_lbl + Theme::c("main_fg");
 			ry++;
