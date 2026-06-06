@@ -736,6 +736,9 @@ namespace Cpu {
 			static long old_seconds{};  // defaults to = 0
 			static float old_watts{};	// defaults to = 0
 			static string old_status;
+		#ifdef __APPLE__
+			static double old_bat_flow{};  // signed AppleSmartBattery flow, watts (current_bat carries none)
+		#endif
 			static Draw::Meter bat_meter {10, "cpu", true};
 			static const std::unordered_map<string, string> bat_symbols = {
 				{"charging", "▲"},
@@ -746,14 +749,28 @@ namespace Cpu {
 
 			const auto& [percent, watts, seconds, status] = current_bat;
 
-			if (redraw or percent != old_percent or (watts != old_watts and Config::getB("show_battery_watts")) or seconds != old_seconds or status != old_status) {
+			if (redraw or percent != old_percent or (watts != old_watts and Config::getB("show_battery_watts")) or seconds != old_seconds or status != old_status
+			#ifdef __APPLE__
+				or (Config::getB("show_battery_watts") and std::abs(Cpu::battery_power_watts - old_bat_flow) >= 0.1)
+			#endif
+				) {
 				old_percent = percent;
 				old_watts = watts;
+			#ifdef __APPLE__
+				old_bat_flow = Cpu::battery_power_watts;
+			#endif
 				old_seconds = seconds;
 				old_status = status;
 				const string str_time = (seconds > 0 ? sec_to_dhms(seconds, false, true) : "");
 				const string str_percent = to_string(percent) + '%';
+			#ifdef __APPLE__
+				//? current_bat has no watts on Apple; show the real signed battery flow (+charging / -discharging)
+				const double bat_flow = Cpu::battery_power_watts;
+				const string str_watts = (Config::getB("show_battery_watts") and std::abs(bat_flow) >= 0.1)
+					? (bat_flow > 0.0 ? "+"s : "-"s) + fmt::format("{:.1f}", std::abs(bat_flow)) + "W" : ""s;
+			#else
 				const string str_watts = (watts != -1 and Config::getB("show_battery_watts") ? fmt::format("{:.2f}", watts) + 'W' : "");
+			#endif
 				const auto& bat_symbol = bat_symbols.at((bat_symbols.contains(status) ? status : "unknown"));
 				const int current_len = (Term::width >= 100 ? 11 : 0) + str_time.size() + str_percent.size() + str_watts.size() + to_string(Config::getI("update_ms")).size();
 				const int current_pos = Term::width - current_len - 17;
@@ -925,6 +942,11 @@ namespace Cpu {
 				const int avail = b_width - len - 2;   // free columns on the left
 				string strip; int used = 0;
 				auto fits = [&](int extra) { return used + extra + 1 < avail; };
+			#ifdef GPU_SUPPORT
+				const bool soc_box_shown = Soc::shown;  // when the SoC box owns power, don't duplicate it in the cpu row
+			#else
+				const bool soc_box_shown = false;
+			#endif
 
 				//? Per-cluster (perflevel) load percentages
 				for (size_t c = 0; c < Cpu::core_clusters.size(); c++) {
@@ -941,7 +963,7 @@ namespace Cpu {
 				}
 
 				//? Total SoC compute power (CPU+GPU+ANE) and Neural Engine power (Apple Silicon)
-				if (Cpu::soc_power_watts > 0.0) {
+				if (Cpu::soc_power_watts > 0.0 and not soc_box_shown) {
 					auto wfmt = [](double w) { return fmt::format("{:.{}f}", w, w < 10.0 ? 1 : 0); };
 					const string soc_w = wfmt(Cpu::soc_power_watts);
 					const string ane_w = wfmt(Cpu::ane_power_watts);
@@ -961,18 +983,23 @@ namespace Cpu {
 				//? Thermal-throttle indicator: only shown when the OS reports serious/critical pressure.
 				//? Kept ahead of the wall/DRAM segments so the alert is never crowded out on narrow rows.
 				if (Cpu::thermal_pressure >= 2) {
+					const bool tty = Config::getB("tty_mode");
+					//? Severity also encoded as glyph weight so it reads without color (CVD-safe)
+					const string gly = Cpu::thermal_pressure >= 3 ? (tty ? "!!" : "⚠") : (tty ? "!" : "▲");
+					const int gw = tty ? (int)gly.size() : 1;  // unicode glyphs render single-width
 					const string thr = Cpu::thermal_pressure >= 3 ? "THROTTLING!" : "THROTTLING";
 					const string sep = (used > 0 ? "  "s : ""s);
-					if (fits((int)sep.size() + (int)thr.size())) {
-						strip += sep + Fx::b + Theme::g("temp").at(Cpu::thermal_pressure >= 3 ? 100 : 80) + thr + Fx::ub + Theme::c("main_fg");
-						used += (int)sep.size() + (int)thr.size();
+					const int seg = (int)sep.size() + gw + 1 + (int)thr.size();
+					if (fits(seg)) {
+						strip += sep + Fx::b + Theme::g("temp").at(Cpu::thermal_pressure >= 3 ? 100 : 80) + gly + " " + thr + Fx::ub + Theme::c("main_fg");
+						used += seg;
 					}
 				}
 
 				//? Whole-machine wall power (vs. adapter cap) and DRAM power (Apple Silicon)
 				{
 					auto wfmt = [](double w) { return fmt::format("{:.{}f}", w, w < 10.0 ? 1 : 0); };
-					if (Cpu::wall_power_watts > 0.0) {
+					if (Cpu::wall_power_watts > 0.0 and not soc_box_shown) {
 						const string wall_w = wfmt(Cpu::wall_power_watts);
 						const string cap = (Cpu::adapter_max_watts > 0) ? "/" + to_string(Cpu::adapter_max_watts) + "W" : "";
 						const string sep = (used > 0 ? "  "s : ""s);
@@ -987,7 +1014,7 @@ namespace Cpu {
 							used += seg;
 						}
 					}
-					if (Cpu::dram_power_watts > 0.0) {
+					if (Cpu::dram_power_watts > 0.0 and not soc_box_shown) {
 						const string dram_w = wfmt(Cpu::dram_power_watts);
 						const string sep = (used > 0 ? "  "s : ""s);
 						const int seg = (int)sep.size() + 5 + (int)dram_w.size() + 1;  // "DRAM <w>W"
@@ -1362,17 +1389,18 @@ namespace Soc {
 					+ Theme::g(chg ? "used" : "temp").at(chg ? 30 : 70)
 					+ (chg ? "+" : "-") + wfmt(std::abs(Cpu::battery_power_watts)) + Theme::c("main_fg") + "W   ";
 			}
-			//? Thermal pressure state
+			//? Thermal pressure state — severity encoded as glyph weight as well as color (CVD-safe)
 			{
-				string tname; string tcol;
+				const bool tty = Config::getB("tty_mode");
+				string tname, tcol, tgly;
 				switch (Cpu::thermal_pressure) {
-					case 0: tname = "Nominal";  tcol = Theme::c("main_fg"); break;
-					case 1: tname = "Fair";     tcol = Theme::g("cached").at(55); break;
-					case 2: tname = "Serious";  tcol = Theme::g("temp").at(80); break;
-					case 3: tname = "Critical"; tcol = Theme::g("temp").at(100); break;
-					default: tname = "Unknown"; tcol = Theme::c("inactive_fg"); break;
+					case 0: tname = "Nominal";  tcol = Theme::c("main_fg");       tgly = tty ? "." : "·"; break;
+					case 1: tname = "Fair";     tcol = Theme::g("cached").at(55); tgly = tty ? "^" : "▴"; break;
+					case 2: tname = "Serious";  tcol = Theme::g("temp").at(80);   tgly = tty ? "!" : "▲"; break;
+					case 3: tname = "Critical"; tcol = Theme::g("temp").at(100);  tgly = tty ? "!!" : "⚠"; break;
+					default: tname = "Unknown"; tcol = Theme::c("inactive_fg");   tgly = "?"; break;
 				}
-				row += Theme::c("main_fg") + Fx::b + "Thermal " + Fx::ub + tcol + Fx::b + tname + Fx::ub + Theme::c("main_fg");
+				row += Theme::c("main_fg") + Fx::b + "Thermal " + Fx::ub + tcol + Fx::b + tgly + " " + tname + Fx::ub + Theme::c("main_fg");
 			}
 			out += Mv::to(ry, x + 1) + Fx::ub + " " + row;
 		}
