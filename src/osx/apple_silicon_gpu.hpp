@@ -59,8 +59,11 @@ namespace Gpu {
 		double gpu_temp_celsius = 0.0;       // GPU temperature in Celsius
 		double cpu_power_watts = 0.0;        // CPU package power in watts (IOReport "CPU Energy")
 		double ane_power_watts = 0.0;        // Neural Engine power in watts (IOReport "ANE")
+		double dram_power_watts = 0.0;       // DRAM power in watts (IOReport "DRAM")
 		double soc_power_watts = 0.0;        // Total SoC compute power: CPU + GPU + ANE
 		int    thermal_pressure = -1;        // NSProcessInfo thermalState: 0 nominal,1 fair,2 serious,3 critical; -1 unknown
+		long long gpu_mem_in_use_bytes = 0;  // GPU allocation from unified memory (IOAccelerator "In use system memory")
+		double gpu_device_util_percent = 0.0;// IOAccelerator "Device Utilization %" (cross-check for util)
 	};
 
 	//? Apple Silicon GPU collector class
@@ -115,11 +118,15 @@ namespace Gpu {
 		//? Read macOS thermal-pressure level (NSProcessInfo.thermalState) via the objc runtime; -1 if unavailable
 		int read_thermal_pressure();
 
+		//? Read IOAccelerator PerformanceStatistics (no-sudo): GPU bytes in use from unified memory and device utilization
+		void read_accelerator_stats(long long& out_mem_in_use_bytes, double& out_device_util_percent);
+
 		//? Parse channel data from IOReport delta sample
 		void parse_channels(CFDictionaryRef delta, double elapsed_seconds,
 		                    double& out_freq_mhz, double& out_usage_percent,
 		                    double& out_power_watts, double& out_temp_celsius,
-		                    double& out_cpu_watts, double& out_ane_watts);
+		                    double& out_cpu_watts, double& out_ane_watts,
+		                    double& out_dram_watts);
 	};
 
 	//? Global Apple Silicon GPU instance

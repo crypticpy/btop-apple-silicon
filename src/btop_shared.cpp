@@ -38,7 +38,12 @@ namespace Cpu {
 
     double soc_power_watts = 0.0;
     double ane_power_watts = 0.0;
+    double dram_power_watts = 0.0;
     int    thermal_pressure = -1;
+
+    double wall_power_watts = 0.0;
+    int    adapter_max_watts = 0;
+    double battery_power_watts = 0.0;
 
 	string trim_name(string name) {
 		auto name_vec = ssplit(name);

@@ -438,7 +438,8 @@ namespace Gpu {
 	void AppleSiliconGpu::parse_channels(CFDictionaryRef delta, double elapsed_seconds,
 	                                     double& out_freq_mhz, double& out_usage_percent,
 	                                     double& out_power_watts, double& out_temp_celsius,
-	                                     double& out_cpu_watts, double& out_ane_watts) {
+	                                     double& out_cpu_watts, double& out_ane_watts,
+	                                     double& out_dram_watts) {
 		//? Only log every Nth call to avoid spam
 		static int parse_count = 0;
 		static bool first_call = true;
@@ -461,10 +462,12 @@ namespace Gpu {
 		out_temp_celsius = 0.0;
 		out_cpu_watts = 0.0;
 		out_ane_watts = 0.0;
+		out_dram_watts = 0.0;
 
 		double gpu_energy_joules = 0.0;
 		double cpu_energy_joules = 0.0;
 		double ane_energy_joules = 0.0;
+		double dram_energy_joules = 0.0;
 		bool found_gpuph = false;
 		bool found_gpu_energy = false;
 
@@ -613,7 +616,7 @@ namespace Gpu {
 			//? CPU package power from "Energy Model" / "CPU Energy" (aggregate of all P/E core clusters)
 			//? and Neural Engine power from "Energy Model" / "ANE". Both are clean top-level
 			//? aggregates, so match exactly to avoid double-counting per-cluster sub-channels.
-			if (group == "Energy Model" and (channel_name == "CPU Energy" or channel_name == "ANE")) {
+			if (group == "Energy Model" and (channel_name == "CPU Energy" or channel_name == "ANE" or channel_name == "DRAM")) {
 				std::string unit = cf_string_to_string(IOReportChannelGetUnitLabel(channel));
 				int64_t energy_value = IOReportSimpleGetIntegerValue(channel, 0);
 
@@ -624,7 +627,8 @@ namespace Gpu {
 				else joules = energy_value / 1000000000.0;  // assume nJ if unknown
 
 				if (channel_name == "CPU Energy") cpu_energy_joules += joules;
-				else ane_energy_joules += joules;
+				else if (channel_name == "ANE") ane_energy_joules += joules;
+				else dram_energy_joules += joules;
 
 				if (do_debug) Logger::debug("AppleSiliconGpu: {} channel: value={} unit='{}'", channel_name, energy_value, unit);
 			}
@@ -648,6 +652,9 @@ namespace Gpu {
 		}
 		if (elapsed_seconds > 0 and ane_energy_joules > 0) {
 			out_ane_watts = ane_energy_joules / elapsed_seconds;
+		}
+		if (elapsed_seconds > 0 and dram_energy_joules > 0) {
+			out_dram_watts = dram_energy_joules / elapsed_seconds;
 		}
 
 		//? Calculate average temperature
@@ -695,8 +702,9 @@ namespace Gpu {
 					double temp_celsius = 0.0;
 					double cpu_watts = 0.0;
 					double ane_watts = 0.0;
+					double dram_watts = 0.0;
 
-					parse_channels(delta, elapsed_seconds, freq_mhz, usage_percent, power_watts, temp_celsius, cpu_watts, ane_watts);
+					parse_channels(delta, elapsed_seconds, freq_mhz, usage_percent, power_watts, temp_celsius, cpu_watts, ane_watts, dram_watts);
 
 					metrics.gpu_freq_mhz = freq_mhz;
 					metrics.gpu_usage_percent = usage_percent;
@@ -705,6 +713,7 @@ namespace Gpu {
 					metrics.gpu_freq_max_mhz = max_gpu_freq_mhz;
 					metrics.cpu_power_watts = cpu_watts;
 					metrics.ane_power_watts = ane_watts;
+					metrics.dram_power_watts = dram_watts;
 					metrics.soc_power_watts = cpu_watts + power_watts + ane_watts;
 
 					if (do_debug) {
@@ -739,7 +748,49 @@ namespace Gpu {
 		//? Thermal-pressure level (drives the throttle indicator)
 		metrics.thermal_pressure = read_thermal_pressure();
 
+		//? GPU memory in use + device utilization from IOAccelerator
+		read_accelerator_stats(metrics.gpu_mem_in_use_bytes, metrics.gpu_device_util_percent);
+
 		return metrics;
+	}
+
+	//? Reads IOAccelerator "PerformanceStatistics" (no sudo): GPU bytes currently allocated from the
+	//? unified-memory pool ("In use system memory") and the overall "Device Utilization %". Apple Silicon
+	//? shares RAM between CPU and GPU, so this is the closest analogue to discrete-GPU VRAM usage.
+	void AppleSiliconGpu::read_accelerator_stats(long long& out_mem_in_use_bytes, double& out_device_util_percent) {
+		out_mem_in_use_bytes = 0;
+		out_device_util_percent = 0.0;
+
+		io_iterator_t iter = IO_OBJECT_NULL;
+		if (IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOAccelerator"), &iter) != KERN_SUCCESS)
+			return;
+
+		io_object_t entry = IO_OBJECT_NULL;
+		while ((entry = IOIteratorNext(iter)) != IO_OBJECT_NULL) {
+			CFMutableDictionaryRef props = nullptr;
+			if (IORegistryEntryCreateCFProperties(entry, &props, kCFAllocatorDefault, 0) == KERN_SUCCESS and props != nullptr) {
+				CFTypeRef perf_ref = CFDictionaryGetValue(props, CFSTR("PerformanceStatistics"));
+				if (perf_ref != nullptr and CFGetTypeID(perf_ref) == CFDictionaryGetTypeID()) {
+					CFDictionaryRef perf = (CFDictionaryRef)perf_ref;
+
+					CFTypeRef mem_ref = CFDictionaryGetValue(perf, CFSTR("In use system memory"));
+					if (mem_ref != nullptr and CFGetTypeID(mem_ref) == CFNumberGetTypeID())
+						CFNumberGetValue((CFNumberRef)mem_ref, kCFNumberLongLongType, &out_mem_in_use_bytes);
+
+					CFTypeRef util_ref = CFDictionaryGetValue(perf, CFSTR("Device Utilization %"));
+					if (util_ref != nullptr and CFGetTypeID(util_ref) == CFNumberGetTypeID()) {
+						long long u = 0;
+						CFNumberGetValue((CFNumberRef)util_ref, kCFNumberLongLongType, &u);
+						out_device_util_percent = (double)u;
+					}
+				}
+				CFRelease(props);
+			}
+			IOObjectRelease(entry);
+			//? First accelerator with usable stats wins (the integrated GPU)
+			if (out_mem_in_use_bytes > 0) break;
+		}
+		IOObjectRelease(iter);
 	}
 
 	//? Reads NSProcessInfo.thermalState via the objc runtime (no ObjC source needed; links -framework Foundation).

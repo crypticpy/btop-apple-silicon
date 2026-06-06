@@ -223,7 +223,13 @@ namespace Cpu {
 	//? All zero/-1 on platforms or machines where the IOReport energy model is unavailable.
 	extern double soc_power_watts;   // total compute power: CPU + GPU + ANE
 	extern double ane_power_watts;   // Neural Engine power in watts
+	extern double dram_power_watts;  // DRAM power in watts (IOReport "DRAM")
 	extern int    thermal_pressure;  // NSProcessInfo thermalState: 0 nominal,1 fair,2 serious,3 critical; -1 unknown
+
+	//? Whole-machine power, from AppleSmartBattery PowerTelemetryData (macOS). Zero when unavailable.
+	extern double wall_power_watts;    // total system power draw (SystemPowerIn)
+	extern int    adapter_max_watts;   // rated watts of the connected adapter (0 on battery)
+	extern double battery_power_watts; // battery flow: >0 charging, <0 discharging
 
 	struct cpu_info {
 		std::unordered_map<string, deque<long long>> cpu_percent = {

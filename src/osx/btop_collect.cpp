@@ -144,14 +144,14 @@ namespace Gpu {
 			gpu_info& gpu = gpus.back();
 			gpu.supported_functions = {
 				.gpu_utilization = true,
-				.mem_utilization = false,  // Apple Silicon uses unified memory
+				.mem_utilization = false,  // no true memory-bandwidth counter; VRAM used/total below covers it
 				.gpu_clock = true,
 				.mem_clock = false,
 				.pwr_usage = true,
 				.pwr_state = false,
 				.temp_info = true,
-				.mem_total = false,  // Unified memory
-				.mem_used = false,   // Unified memory
+				.mem_total = true,   // Unified-memory pool (total system RAM)
+				.mem_used = true,    // GPU bytes in use from unified memory
 				.pcie_txrx = false,  // No PCIe on Apple Silicon
 				.encoder_utilization = false,
 				.decoder_utilization = false
@@ -201,6 +201,7 @@ namespace Gpu {
 			}
 			Cpu::soc_power_watts = metrics.soc_power_watts;
 			Cpu::ane_power_watts = metrics.ane_power_watts;
+			Cpu::dram_power_watts = metrics.dram_power_watts;
 			Cpu::thermal_pressure = metrics.thermal_pressure;
 			//? gpu_usage_percent is the frequency-weighted active-residency utilization
 			//? computed in apple_silicon_gpu.cpp (macmon-style). Power drives its own bar
@@ -233,6 +234,17 @@ namespace Gpu {
 			if (gpu.supported_functions.temp_info and Config::getB("check_temp")) {
 				if (metrics.gpu_temp_celsius > 0) {
 					gpu.temp.push_back(static_cast<long long>(round(metrics.gpu_temp_celsius)));
+				}
+			}
+
+			//? Unified memory: report the GPU's current allocation against the whole RAM pool.
+			//? Apple Silicon shares memory between CPU and GPU, so "VRAM total" is total system RAM.
+			if (gpu.supported_functions.mem_used and metrics.gpu_mem_in_use_bytes > 0) {
+				gpu.mem_total = static_cast<long long>(Mem::get_totalMem());
+				gpu.mem_used = metrics.gpu_mem_in_use_bytes;
+				if (gpu.mem_total > 0) {
+					const long long vram_pct = clamp(static_cast<long long>(round(static_cast<double>(gpu.mem_used) * 100.0 / static_cast<double>(gpu.mem_total))), 0ll, 100ll);
+					gpu.gpu_percent.at("gpu-vram-totals").push_back(vram_pct);
 				}
 			}
 
@@ -619,6 +631,54 @@ namespace Cpu {
 		~IOPSList_Wrap() { CFRelease(data); }
 	};
 
+	//? Reads whole-machine power telemetry from the AppleSmartBattery IORegistry entry (no sudo).
+	//? PowerTelemetryData.SystemPowerIn = total system draw (mW); AdapterDetails.Watts = adapter rating;
+	//? PowerTelemetryData.BatteryPower = battery flow (mW, negative when discharging). Absent on
+	//? batteryless Macs / older firmware, in which case the globals are left at zero.
+	void read_wall_power() {
+		io_service_t svc = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSmartBattery"));
+		if (svc == IO_OBJECT_NULL) {
+			wall_power_watts = 0.0;
+			adapter_max_watts = 0;
+			battery_power_watts = 0.0;
+			return;
+		}
+
+		CFMutableDictionaryRef props = nullptr;
+		if (IORegistryEntryCreateCFProperties(svc, &props, kCFAllocatorDefault, 0) == KERN_SUCCESS and props != nullptr) {
+			//? PowerTelemetryData sub-dictionary: system + battery power in milliwatts
+			CFTypeRef pt_ref = CFDictionaryGetValue(props, CFSTR("PowerTelemetryData"));
+			if (pt_ref != nullptr and CFGetTypeID(pt_ref) == CFDictionaryGetTypeID()) {
+				CFDictionaryRef pt = (CFDictionaryRef)pt_ref;
+				int64_t system_mw = 0, battery_mw = 0;
+				CFTypeRef sys_ref = CFDictionaryGetValue(pt, CFSTR("SystemPowerIn"));
+				if (sys_ref != nullptr and CFGetTypeID(sys_ref) == CFNumberGetTypeID())
+					CFNumberGetValue((CFNumberRef)sys_ref, kCFNumberSInt64Type, &system_mw);
+				CFTypeRef bat_ref = CFDictionaryGetValue(pt, CFSTR("BatteryPower"));
+				if (bat_ref != nullptr and CFGetTypeID(bat_ref) == CFNumberGetTypeID())
+					CFNumberGetValue((CFNumberRef)bat_ref, kCFNumberSInt64Type, &battery_mw);
+				wall_power_watts = (system_mw > 0) ? (double)system_mw / 1000.0 : 0.0;
+				battery_power_watts = (double)battery_mw / 1000.0;
+			}
+
+			//? AdapterDetails sub-dictionary: rated adapter wattage (absent when on battery)
+			CFTypeRef ad_ref = CFDictionaryGetValue(props, CFSTR("AdapterDetails"));
+			if (ad_ref != nullptr and CFGetTypeID(ad_ref) == CFDictionaryGetTypeID()) {
+				CFDictionaryRef ad = (CFDictionaryRef)ad_ref;
+				CFTypeRef w_ref = CFDictionaryGetValue(ad, CFSTR("Watts"));
+				int64_t watts = 0;
+				if (w_ref != nullptr and CFGetTypeID(w_ref) == CFNumberGetTypeID())
+					CFNumberGetValue((CFNumberRef)w_ref, kCFNumberSInt64Type, &watts);
+				adapter_max_watts = (int)watts;
+			} else {
+				adapter_max_watts = 0;  // on battery, no adapter connected
+			}
+
+			CFRelease(props);
+		}
+		IOObjectRelease(svc);
+	}
+
 	auto get_battery() -> tuple<int, float, long, string> {
 		if (not has_battery) return {0, 0, 0, ""};
 
@@ -770,6 +830,9 @@ namespace Cpu {
 
 		if (Config::getB("show_battery") and has_battery)
 			current_bat = get_battery();
+
+		//? Whole-machine power telemetry (AppleSmartBattery); cheap IORegistry read each cycle
+		read_wall_power();
 
 		return cpu;
 	}

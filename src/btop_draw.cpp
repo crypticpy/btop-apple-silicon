@@ -952,12 +952,46 @@ namespace Cpu {
 					}
 				}
 
-				//? Thermal-throttle indicator: only shown when the OS reports serious/critical pressure
+				//? Thermal-throttle indicator: only shown when the OS reports serious/critical pressure.
+				//? Kept ahead of the wall/DRAM segments so the alert is never crowded out on narrow rows.
 				if (Cpu::thermal_pressure >= 2) {
 					const string thr = Cpu::thermal_pressure >= 3 ? "THROTTLING!" : "THROTTLING";
 					const string sep = (used > 0 ? "  "s : ""s);
-					if (fits((int)sep.size() + (int)thr.size()))
+					if (fits((int)sep.size() + (int)thr.size())) {
 						strip += sep + Fx::b + Theme::g("temp").at(Cpu::thermal_pressure >= 3 ? 100 : 80) + thr + Fx::ub + Theme::c("main_fg");
+						used += (int)sep.size() + (int)thr.size();
+					}
+				}
+
+				//? Whole-machine wall power (vs. adapter cap) and DRAM power (Apple Silicon)
+				{
+					auto wfmt = [](double w) { return fmt::format("{:.{}f}", w, w < 10.0 ? 1 : 0); };
+					if (Cpu::wall_power_watts > 0.0) {
+						const string wall_w = wfmt(Cpu::wall_power_watts);
+						const string cap = (Cpu::adapter_max_watts > 0) ? "/" + to_string(Cpu::adapter_max_watts) + "W" : "";
+						const string sep = (used > 0 ? "  "s : ""s);
+						const int seg = (int)sep.size() + 5 + (int)wall_w.size() + 1 + (int)cap.size();  // "Wall <w>W[/<max>W]"
+						if (fits(seg)) {
+							const long long wall_pct = (Cpu::adapter_max_watts > 0)
+								? clamp((long long)round(Cpu::wall_power_watts * 100.0 / Cpu::adapter_max_watts), 0ll, 100ll)
+								: clamp((long long)round(Cpu::wall_power_watts), 0ll, 100ll);
+							strip += sep + Theme::c("main_fg") + Fx::b + "Wall " + Fx::ub
+								+ Theme::g("temp").at(wall_pct) + wall_w + Theme::c("main_fg") + "W"
+								+ (cap.empty() ? ""s : Theme::c("inactive_fg") + cap + Theme::c("main_fg"));
+							used += seg;
+						}
+					}
+					if (Cpu::dram_power_watts > 0.0) {
+						const string dram_w = wfmt(Cpu::dram_power_watts);
+						const string sep = (used > 0 ? "  "s : ""s);
+						const int seg = (int)sep.size() + 5 + (int)dram_w.size() + 1;  // "DRAM <w>W"
+						if (fits(seg)) {
+							strip += sep + Theme::c("main_fg") + Fx::b + "DRAM " + Fx::ub
+								+ Theme::g("cached").at(clamp((long long)round(Cpu::dram_power_watts * 10.0), 0ll, 100ll))
+								+ dram_w + Theme::c("main_fg") + "W";
+							used += seg;
+						}
+					}
 				}
 
 				if (not strip.empty())
