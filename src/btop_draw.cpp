@@ -915,10 +915,14 @@ namespace Cpu {
 			const int top = b_y + 2;
 			const int bottom_row = b_y + max_row;  // last usable core row; the load-average sits one row below
 			const int band_h = max(1, (max_row - 1) / ncl);
-			const int gw = clamp(b_width - 4, 8, 196);
+			const int gw = clamp((b_width - 4) / 2, 24, 80);
 			int lblw = 4;
 			for (const auto& cl : Cpu::core_clusters) lblw = max(lblw, (int)cl.name.size());
 			lblw = clamp(lblw, 4, 11);
+			//? Pad every cluster's per-core glyph run to the widest cluster's core count so the %/temp
+			//? value columns line up across the P and E rows instead of stair-stepping by core-count delta.
+			int max_count = 0;
+			for (const auto& mc_cl : Cpu::core_clusters) max_count = max(max_count, (int)mc_cl.count);
 			if (redraw or (int)cluster_graphs.size() != ncl) {
 				cluster_graphs.clear();
 				for (int c = 0; c < ncl; c++)
@@ -932,7 +936,7 @@ namespace Cpu {
 				if (by0 > bottom_row) break;
 				const long long avg = (cmp_less(c, cpu.cluster_percent.size()) and not cpu.cluster_percent.at(c).empty())
 					? clamp(cpu.cluster_percent.at(c).back(), 0ll, 100ll) : 0ll;
-				out += Mv::to(by0, b_x + 1) + Theme::c("main_fg") + Fx::b + ljust(uresize(cl.name, lblw), lblw) + Fx::ub + " ";
+				out += Mv::to(by0, b_x + 1) + Theme::c("main_fg") + ljust(uresize(cl.name, lblw), lblw) + " ";
 				int col = lblw + 1;
 				long long maxtemp = 0;
 				for (long k = cl.first; k < cl.first + cl.count and k < Shared::coreCount; k++) {
@@ -948,8 +952,9 @@ namespace Cpu {
 					}
 				}
 				out += Theme::c("main_fg");
+				while (col < lblw + 1 + max_count and col < b_width - 1) { out += " "; col++; }
 				if (col + 6 <= b_width) {
-					out += "  " + Theme::g("cpu").at(avg) + rjust(to_string(avg), 3) + Theme::c("main_fg") + "%";
+					out += "  " + Fx::b + Theme::g("cpu").at(avg) + rjust(to_string(avg), 3) + Theme::c("main_fg") + "%" + Fx::ub;
 					col += 6;
 				}
 				if (show_temps and maxtemp > 0 and col + 7 <= b_width) {
