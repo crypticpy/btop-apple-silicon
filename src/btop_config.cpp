@@ -66,6 +66,7 @@ namespace Config {
 
 		{"presets",				"#* Define presets for the layout of the boxes. Preset 0 is always all boxes shown with default settings. Max 9 presets.\n"
 								"#* Format: \"box_name:P:G,box_name:P:G\" P=(0 or 1) for alternate positions, G=graph symbol to use for box.\n"
+								"#* Optionally prefix a preset with \"Label@\" to name it (shown in the cpu box title), e.g. \"Docker@cpu:0:default,docker:0:default\".\n"
 								"#* Use whitespace \" \" as separator between different presets.\n"
 								"#* Example: \"cpu:0:default,mem:0:tty,proc:1:default cpu:0:braille,proc:0:tty\""},
 
@@ -244,9 +245,9 @@ namespace Config {
 
 	std::unordered_map<std::string_view, string> strings = {
 		{"color_theme", "Default"},
-		{"shown_boxes", "cpu mem net proc"},
+		{"shown_boxes", "cpu gpu0 mem net"},
 		{"graph_symbol", "braille"},
-		{"presets", "cpu:1:default,proc:0:default cpu:0:default,mem:0:default,net:0:default cpu:0:block,net:0:tty"},
+		{"presets", "Docker@cpu:0:default,docker:0:default,mem:0:default,net:0:default Coding@cpu:0:default,gpu0:0:default,mem:0:default,proc:0:default Research@cpu:0:default,gpu0:0:default,soc:0:default,net:0:default Media@cpu:0:default,gpu0:0:default,soc:0:default,mem:0:default"},
 		{"graph_symbol_cpu", "default"},
 		{"graph_symbol_gpu", "default"},
 		{"graph_symbol_mem", "default"},
@@ -440,6 +441,22 @@ namespace Config {
 	vector<string> preset_list = {"cpu:0:default,mem:0:default,net:0:default,proc:0:default"};
 	int current_preset = -1;
 
+	//* Extract the optional "Label@" name prefix from a preset string ("" if none)
+	static string preset_label(const string& preset) {
+		const auto at = preset.find('@');
+		return (at == string::npos) ? ""s : preset.substr(0, at);
+	}
+	//* Strip the optional "Label@" prefix, returning just the comma-separated box list
+	static string preset_boxes(const string& preset) {
+		const auto at = preset.find('@');
+		return (at == string::npos) ? preset : preset.substr(at + 1);
+	}
+
+	string preset_name(const int idx) {
+		if (idx < 0 or idx >= (int)preset_list.size()) return ""s;
+		return preset_label(preset_list.at(idx));
+	}
+
 	bool presetsValid(const string& presets) {
 		vector<string> new_presets = {preset_list.at(0)};
 
@@ -448,7 +465,8 @@ namespace Config {
 				validError = "Too many presets entered!";
 				return false;
 			}
-			for (int y = 0; const auto& box : ssplit(preset, ',')) {
+			const string box_list = preset_boxes(preset);
+			for (int y = 0; const auto& box : ssplit(box_list, ',')) {
 				if (++y > 4) {
 					validError = "Too many boxes entered for preset!";
 					return false;
@@ -479,7 +497,8 @@ namespace Config {
 	}
 
 	//* Apply selected preset
-	bool apply_preset(const string& preset) {
+	bool apply_preset(const string& preset_in) {
+		const string preset = preset_boxes(preset_in);
 		string boxes;
 
 		for (const auto& box : ssplit(preset, ',')) {
@@ -505,7 +524,9 @@ namespace Config {
 			if (vals.at(0).starts_with("gpu")) {
 				set("graph_symbol_gpu", vals.at(2));
 			} else {
-				set(strings.find("graph_symbol_" + vals.at(0))->first, vals.at(2));
+				// soc/docker have no graph_symbol_<box> key — skip rather than deref end()
+				const auto gs = strings.find("graph_symbol_" + vals.at(0));
+				if (gs != strings.end()) set(gs->first, vals.at(2));
 			}
 		}
 

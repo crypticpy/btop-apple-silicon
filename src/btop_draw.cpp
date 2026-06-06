@@ -593,9 +593,15 @@ namespace Cpu {
 			//? Buttons on title
 			out += Mv::to(button_y, x + 10) + title_left + Theme::c("hi_fg") + Fx::b + 'm' + Theme::c("title") + "enu" + Fx::ub + title_right;
 			Input::mouse_mappings["m"] = {button_y, x + 11, 1, 4};
+			string preset_ind;
+			if (Config::current_preset < 0) preset_ind = "*";
+			else {
+				const string nm = Config::preset_name(Config::current_preset);
+				preset_ind = nm.empty() ? to_string(Config::current_preset) : uresize(nm, 12);
+			}
 			out += Mv::to(button_y, x + 16) + title_left + Theme::c("hi_fg") + Fx::b + 'p' + Theme::c("title") + "reset "
-				+ (Config::current_preset < 0 ? "*" : to_string(Config::current_preset)) + Fx::ub + title_right;
-			Input::mouse_mappings["p"] = {button_y, x + 17, 1, 8};
+				+ Theme::c("title") + preset_ind + Fx::ub + title_right;
+			Input::mouse_mappings["p"] = {button_y, x + 17, 1, 7 + (int)preset_ind.size()};
 			const string update = to_string(Config::getI("update_ms")) + "ms";
 			out += Mv::to(button_y, x + width - update.size() - 8) + title_left + Fx::b + Theme::c("hi_fg") + "- " + Theme::c("title") + update
 				+ Theme::c("hi_fg") + " +" + Fx::ub + title_right;

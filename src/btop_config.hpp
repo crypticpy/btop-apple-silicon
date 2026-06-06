@@ -85,6 +85,9 @@ namespace Config {
 	//* Apply selected preset
 	bool apply_preset(const string& preset);
 
+	//* Return the optional "Label@" name of preset <idx> ("" if unnamed/out of range)
+	string preset_name(int idx);
+
 	bool _locked(const std::string_view name);
 
 	//* Return bool for config key <name>
