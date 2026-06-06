@@ -1812,9 +1812,15 @@ namespace Mem {
 				: mem_meters.contains("pressure") ? mem_meters.at("pressure")(pct)
 				: "");
 			if (mem_size > 2) {
+				const string pct_str = to_string(pct) + "%";
 				out += Mv::to(y+1+cy, x+1+cx) + divider + string(big_mem ? "Pressure" : "Press") + ":"
-					+ Mv::to(y+1+cy, x+cx + mem_width - 2 - (int)humanized.size()) + (divider.empty() ? Mv::l(p_offset) + string(" ") * p_offset + humanized : trans(humanized))
-					+ Mv::to(y+2+cy, x+cx + (graph_height >= 2 ? 0 : 1)) + graphics + up + rjust(to_string(pct) + "%", 4);
+					+ Mv::to(y+1+cy, x+cx + mem_width - 2 - (int)humanized.size()) + (divider.empty() ? Mv::l(p_offset) + string(" ") * p_offset + humanized : trans(humanized));
+				//? (#20) tall-graph layout: set the % on the value line just left of the value so row 2 is a clean sparkline
+				if (graph_height >= 2 and mem_width - 3 - (int)humanized.size() - (int)pct_str.size() >= (big_mem ? 12 : 7))
+					out += Mv::to(y+1+cy, x+cx + mem_width - 3 - (int)humanized.size() - (int)pct_str.size()) + Theme::c("title") + pct_str + Theme::c("main_fg")
+						+ Mv::to(y+2+cy, x+cx) + graphics;
+				else
+					out += Mv::to(y+2+cy, x+cx + (graph_height >= 2 ? 0 : 1)) + graphics + up + rjust(pct_str, 4);
 				cy += (graph_height == 0 ? 2 : graph_height + 1);
 			}
 			else {
@@ -1850,9 +1856,15 @@ namespace Mem {
 				: mem_meters.contains(name) ? mem_meters.at(name)(safeVal(mem.percent, name).back())
 				: "");
 			if (mem_size > 2) {
+				const string pct_str = to_string(safeVal(mem.percent, name).back()) + "%";
 				out += Mv::to(y+1+cy, x+1+cx) + divider + title.substr(0, big_mem ? 10 : 5) + ":"
-					+ Mv::to(y+1+cy, x+cx + mem_width - 2 - humanized.size()) + (divider.empty() ? Mv::l(offset) + string(" ") * offset + humanized : trans(humanized))
-					+ Mv::to(y+2+cy, x+cx + (graph_height >= 2 ? 0 : 1)) + graphics + up + rjust(to_string(safeVal(mem.percent, name).back()) + "%", 4);
+					+ Mv::to(y+1+cy, x+cx + mem_width - 2 - humanized.size()) + (divider.empty() ? Mv::l(offset) + string(" ") * offset + humanized : trans(humanized));
+				//? (#20) tall-graph layout: set the % on the value line just left of the value so row 2 is a clean sparkline
+				if (graph_height >= 2 and mem_width - 3 - (int)humanized.size() - (int)pct_str.size() >= (big_mem ? 12 : 7))
+					out += Mv::to(y+1+cy, x+cx + mem_width - 3 - (int)humanized.size() - (int)pct_str.size()) + Theme::c("title") + pct_str + Theme::c("main_fg")
+						+ Mv::to(y+2+cy, x+cx) + graphics;
+				else
+					out += Mv::to(y+2+cy, x+cx + (graph_height >= 2 ? 0 : 1)) + graphics + up + rjust(pct_str, 4);
 				cy += (graph_height == 0 ? 2 : graph_height + 1);
 			}
 			else {
