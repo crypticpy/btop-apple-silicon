@@ -191,10 +191,20 @@ namespace Gpu {
 			if (gpu.pwr_max_usage <= 0) {
 				gpu.pwr_max_usage = 60000;
 			}
-			if (metrics.gpu_power_watts > 0) {
-				const double power_percent = metrics.gpu_power_watts * 100000.0 / static_cast<double>(gpu.pwr_max_usage);
-				metrics.gpu_usage_percent = power_percent;
+
+			//? Surface SoC-wide power telemetry to the CPU box. "CPU Energy" gives real CPU
+			//? package watts (lighting up the existing CPU-watts display), plus total SoC
+			//? compute power, Neural Engine power, and the thermal-pressure throttle level.
+			if (metrics.cpu_power_watts > 0.0) {
+				Cpu::supports_watts = true;
+				Cpu::current_cpu.usage_watts = static_cast<float>(metrics.cpu_power_watts);
 			}
+			Cpu::soc_power_watts = metrics.soc_power_watts;
+			Cpu::ane_power_watts = metrics.ane_power_watts;
+			Cpu::thermal_pressure = metrics.thermal_pressure;
+			//? gpu_usage_percent is the frequency-weighted active-residency utilization
+			//? computed in apple_silicon_gpu.cpp (macmon-style). Power drives its own bar
+			//? below ("gpu-pwr-totals") and must not overwrite utilization.
 
 			//? GPU utilization
 			if (gpu.supported_functions.gpu_utilization) {
@@ -343,6 +353,33 @@ namespace Shared {
 		Cpu::current_cpu.temp.insert(Cpu::current_cpu.temp.begin(), Shared::coreCount + 1, {});
 		Cpu::core_old_totals.insert(Cpu::core_old_totals.begin(), Shared::coreCount, 0);
 		Cpu::core_old_idles.insert(Cpu::core_old_idles.begin(), Shared::coreCount, 0);
+
+		//? Detect Apple Silicon performance-level clusters from sysctl. macOS numbers logical CPUs
+		//? from the lowest perflevel (efficiency) at index 0 up to perflevel0 (highest performance)
+		//? at the top indices, so assign index ranges from the last perflevel down to perflevel0.
+		{
+			int nlevels = 0; size_t nsz = sizeof(nlevels);
+			if (sysctlbyname("hw.nperflevels", &nlevels, &nsz, nullptr, 0) == 0 and nlevels > 1) {
+				struct LvlInfo { int count; string name; };
+				vector<LvlInfo> levels;
+				for (int l = 0; l < nlevels; l++) {
+					int cnt = 0; size_t cs = sizeof(cnt);
+					string ckey = "hw.perflevel" + std::to_string(l) + ".logicalcpu";
+					if (sysctlbyname(ckey.c_str(), &cnt, &cs, nullptr, 0) != 0) cnt = 0;
+					char nm[64] = {0}; size_t ns = sizeof(nm);
+					string nkey = "hw.perflevel" + std::to_string(l) + ".name";
+					if (sysctlbyname(nkey.c_str(), nm, &ns, nullptr, 0) != 0) nm[0] = '\0';
+					levels.push_back({cnt, (nm[0] ? string(nm) : "L" + std::to_string(l))});
+				}
+				int idx = 0;
+				for (int l = nlevels - 1; l >= 0; l--) {
+					if (levels[l].count <= 0) continue;
+					Cpu::core_clusters.push_back({levels[l].name, idx, levels[l].count});
+					idx += levels[l].count;
+				}
+			}
+		}
+		Cpu::current_cpu.cluster_percent.insert(Cpu::current_cpu.cluster_percent.begin(), Cpu::core_clusters.size(), {});
 		Cpu::collect();
 		for (auto &[field, vec] : Cpu::current_cpu.cpu_percent) {
 			if (not vec.empty() and not v_contains(Cpu::available_fields, field)) Cpu::available_fields.push_back(field);
@@ -708,6 +745,19 @@ namespace Cpu {
 		//? Reduce size if there are more values than needed for graph
 		while (cmp_greater(cpu.cpu_percent.at("total").size(), width * 2)) cpu.cpu_percent.at("total").pop_front();
 
+		//? Per-cluster (perflevel) average load for the CPU box cluster bars
+		for (size_t c = 0; c < Cpu::core_clusters.size(); c++) {
+			const auto& cl = Cpu::core_clusters[c];
+			long long sum = 0; int cnt = 0;
+			for (int k = cl.first; k < cl.first + cl.count and cmp_less(k, (int)cpu.core_percent.size()); k++) {
+				if (not cpu.core_percent.at(k).empty()) { sum += cpu.core_percent.at(k).back(); cnt++; }
+			}
+			if (cmp_less(c, cpu.cluster_percent.size())) {
+				cpu.cluster_percent.at(c).push_back(cnt > 0 ? sum / cnt : 0);
+				while (cmp_greater(cpu.cluster_percent.at(c).size(), width * 2)) cpu.cluster_percent.at(c).pop_front();
+			}
+		}
+
 		if (Config::getB("show_cpu_freq")) {
 			auto hz = get_cpuHz();
 			if (hz != "") {
@@ -863,6 +913,10 @@ namespace Mem {
 			mem.stats.at("cached") = p.external_page_count * Shared::pageSize;
 			mem.stats.at("used") = (p.active_count + p.wire_count) * Shared::pageSize;
 			mem.stats.at("available") = Shared::totalMem - mem.stats.at("used");
+			//? Memory pressure (macOS-style): wired + compressed pages are the share of RAM that
+			//? cannot be reclaimed under pressure. As this approaches total RAM the system starts
+			//? swapping/beachballing — this tracks Activity Monitor's pressure far better than free RAM.
+			mem.stats.at("pressure") = (uint64_t)(p.wire_count + p.compressor_page_count) * Shared::pageSize;
 		}
 
 		int mib[2] = {CTL_VM, VM_SWAPUSAGE};
@@ -890,13 +944,21 @@ namespace Mem {
 			while (cmp_greater(mem.percent.at(name).size(), width * 2))
 				mem.percent.at(name).pop_front();
 		}
+		//? Memory pressure percentage (wired + compressed share of total RAM)
+		{
+			long long pval = (Shared::totalMem > 0)
+				? (long long)round((double)mem.stats.at("pressure") * 100 / Shared::totalMem) : 0;
+			mem.percent.at("pressure").push_back(clamp(pval, 0ll, 100ll));
+			while (cmp_greater(mem.percent.at("pressure").size(), width * 2))
+				mem.percent.at("pressure").pop_front();
+		}
 
 		if (show_disks) {
 			std::unordered_map<string, string> mapping;  // keep mapping from device -> mountpoint, since IOKit doesn't give us the mountpoint
 			double uptime = system_uptime();
 			auto &disks_filter = Config::getS("disks_filter");
 			bool filter_exclude = false;
-			// auto only_physical = Config::getB("only_physical");
+			auto only_physical = Config::getB("only_physical");
 			auto &disks = mem.disks;
 			vector<string> filter;
 			if (not disks_filter.empty()) {
@@ -919,6 +981,19 @@ namespace Mem {
 
 				if (string(stfs[i].f_fstypename) == "autofs") {
 					continue;
+				}
+
+				//? only_physical: hide pseudo and synthesized volumes so the real disks show.
+				//? On macOS a single APFS container is exposed as many firmlinked system
+				//? volumes (/System/Volumes/VM, Preboot, Update, Data, xarts, iSCPreboot,
+				//? Hardware) that all report the container's size — pure noise. "/" already
+				//? reflects the container (used = total - free), and external drives mount
+				//? under /Volumes. Drop the rest unless the user opts back in.
+				if (only_physical) {
+					if (not dev.starts_with("/dev/"))
+						continue;  // devfs, map/autofs, network, RAM disks
+					if (mountpoint.starts_with("/System/Volumes/"))
+						continue;  // APFS system/firmlink volumes
 				}
 
 				//? Match filter if not empty

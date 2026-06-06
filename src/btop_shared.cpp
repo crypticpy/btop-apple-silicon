@@ -34,6 +34,12 @@ using namespace Tools;
 namespace Cpu {
     std::optional<std::string> container_engine;
 
+    std::vector<cpu_cluster> core_clusters;
+
+    double soc_power_watts = 0.0;
+    double ane_power_watts = 0.0;
+    int    thermal_pressure = -1;
+
 	string trim_name(string name) {
 		auto name_vec = ssplit(name);
 

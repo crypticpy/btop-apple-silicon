@@ -211,6 +211,20 @@ namespace Cpu {
 	extern tuple<int, float, long, string> current_bat;
 	extern std::optional<std::string> container_engine;
 
+	//? Apple Silicon performance-level clusters (e.g. "Super"/"Performance"), filled at init from sysctl hw.perflevelN.*
+	struct cpu_cluster {
+		string name;    // cluster name from hw.perflevelN.name
+		int first = 0;  // first logical-cpu index in this cluster
+		int count = 0;  // number of logical cpus in this cluster
+	};
+	extern vector<cpu_cluster> core_clusters;
+
+	//? Apple Silicon SoC power telemetry, refreshed each cycle from IOReport in the GPU collector.
+	//? All zero/-1 on platforms or machines where the IOReport energy model is unavailable.
+	extern double soc_power_watts;   // total compute power: CPU + GPU + ANE
+	extern double ane_power_watts;   // Neural Engine power in watts
+	extern int    thermal_pressure;  // NSProcessInfo thermalState: 0 nominal,1 fair,2 serious,3 critical; -1 unknown
+
 	struct cpu_info {
 		std::unordered_map<string, deque<long long>> cpu_percent = {
 			{"total", {}},
@@ -226,6 +240,7 @@ namespace Cpu {
 			{"guest_nice", {}}
 		};
 		vector<deque<long long>> core_percent;
+		vector<deque<long long>> cluster_percent;
 		vector<deque<long long>> temp;
 		long long temp_max = 0;
 		array<double, 3> load_avg;
@@ -278,10 +293,10 @@ namespace Mem {
 
 	struct mem_info {
 		std::unordered_map<string, uint64_t> stats =
-			{{"used", 0}, {"available", 0}, {"cached", 0}, {"free", 0},
+			{{"used", 0}, {"available", 0}, {"cached", 0}, {"free", 0}, {"pressure", 0},
 			{"swap_total", 0}, {"swap_used", 0}, {"swap_free", 0}};
 		std::unordered_map<string, deque<long long>> percent =
-			{{"used", {}}, {"available", {}}, {"cached", {}}, {"free", {}},
+			{{"used", {}}, {"available", {}}, {"cached", {}}, {"free", {}}, {"pressure", {}},
 			{"swap_total", {}}, {"swap_used", {}}, {"swap_free", {}}};
 		std::unordered_map<string, disk_info> disks;
 		vector<string> disks_order;

@@ -27,6 +27,9 @@ tab-size = 4
 #include <sys/sysctl.h>
 #include <IOKit/IOKitLib.h>
 #include <IOKit/hidsystem/IOHIDEventSystemClient.h>
+#include <objc/objc.h>
+#include <objc/message.h>
+#include <objc/runtime.h>
 
 #include <algorithm>
 #include <cstring>
@@ -371,6 +374,11 @@ namespace Gpu {
 
 		double gpu_temp = 0.0;
 		int temp_count = 0;
+		//? Fallback accumulator: SoC die sensors (no dedicated GPU sensor on M4/M5).
+		//? On a unified SoC the CPU and GPU share the die, so the die temperature is a
+		//? close proxy and matches the source btop already uses for CPU temperature.
+		double die_temp = 0.0;
+		int die_count = 0;
 
 		if (services != nullptr) {
 			CFIndex count = CFArrayGetCount(services);
@@ -382,21 +390,31 @@ namespace Gpu {
 						std::string sensor_name = cf_string_to_string(name);
 						CFRelease(name);
 
-						//? Look for GPU temperature sensors (e.g., "GPU MTR Temp Sensor1")
-						//? or general GPU temp sensors
-						if (sensor_name.find("GPU") != std::string::npos) {
-							IOHIDEventRef event = IOHIDServiceClientCopyEvent(service,
-								kIOHIDEventTypeTemperature, 0, 0);
-							if (event != nullptr) {
-								double temp = IOHIDEventGetFloatValue(event,
-									IOHIDEventFieldBase(kIOHIDEventTypeTemperature));
-								if (temp > 0 and temp < 150) {  // Sanity check
+						//? Look for a dedicated GPU temperature sensor (M1/M2/M3 expose e.g.
+						//? "GPU MTR Temp Sensor1"); newer chips (M4/M5) do not.
+						bool is_gpu = sensor_name.find("GPU") != std::string::npos;
+						//? Die sensors used as fallback proxy (e.g. "PMU tdie8", "Tdie", "SOC").
+						bool is_die = (sensor_name.find("tdie") != std::string::npos or
+						               sensor_name.starts_with("Tdie") or sensor_name.starts_with("TDIE") or
+						               sensor_name.starts_with("SOC"));
+						if (not is_gpu and not is_die) continue;
+
+						IOHIDEventRef event = IOHIDServiceClientCopyEvent(service,
+							kIOHIDEventTypeTemperature, 0, 0);
+						if (event != nullptr) {
+							double temp = IOHIDEventGetFloatValue(event,
+								IOHIDEventFieldBase(kIOHIDEventTypeTemperature));
+							if (temp > 0 and temp < 150) {  // Sanity check (tdev* read negative)
+								if (is_gpu) {
 									gpu_temp += temp;
 									temp_count++;
 									Logger::debug("AppleSiliconGpu: Found GPU temp sensor '{}' = {:.1f}C", sensor_name, temp);
+								} else {
+									die_temp += temp;
+									die_count++;
 								}
-								CFRelease(event);
 							}
+							CFRelease(event);
 						}
 					}
 				}
@@ -410,15 +428,17 @@ namespace Gpu {
 		if (temp_count > 0) {
 			return gpu_temp / temp_count;
 		}
-
-		//? Fallback: Try SMC keys starting with "Tg" for GPU temperature
-		// This is handled by the existing SMC infrastructure in btop
+		//? No dedicated GPU sensor: fall back to the SoC die temperature average.
+		if (die_count > 0) {
+			return die_temp / die_count;
+		}
 		return 0.0;
 	}
 
 	void AppleSiliconGpu::parse_channels(CFDictionaryRef delta, double elapsed_seconds,
 	                                     double& out_freq_mhz, double& out_usage_percent,
-	                                     double& out_power_watts, double& out_temp_celsius) {
+	                                     double& out_power_watts, double& out_temp_celsius,
+	                                     double& out_cpu_watts, double& out_ane_watts) {
 		//? Only log every Nth call to avoid spam
 		static int parse_count = 0;
 		static bool first_call = true;
@@ -439,8 +459,12 @@ namespace Gpu {
 		out_usage_percent = 0.0;
 		out_power_watts = 0.0;
 		out_temp_celsius = 0.0;
+		out_cpu_watts = 0.0;
+		out_ane_watts = 0.0;
 
 		double gpu_energy_joules = 0.0;
+		double cpu_energy_joules = 0.0;
+		double ane_energy_joules = 0.0;
 		bool found_gpuph = false;
 		bool found_gpu_energy = false;
 
@@ -527,15 +551,20 @@ namespace Gpu {
 					if (do_debug) Logger::debug("AppleSiliconGpu: Weighted freq = {} MHz (active_time = {} ns)", out_freq_mhz, active_time);
 				}
 
-				//? Calculate GPU usage - for Apple Silicon, frequency ratio is more reliable
-				//? than state residency because the GPU may not report meaningful OFF/IDLE states
+				//? GPU utilization, macmon-style: frequency-weighted active residency.
+				//? usage_ratio = time in active P-states / total time; the GPU sits in OFF
+				//? roughly half the time at idle, so a pure residency ratio over-reads. Scaling
+				//? by avg-active-freq / max-freq yields ~0% when mostly OFF/low-clock and ~100%
+				//? only at full residency on the top P-state.
+				double usage_ratio = (total_time > 0) ? (static_cast<double>(active_time) / static_cast<double>(total_time)) : 0.0;
+				double min_freq_mhz = gpu_freq_table.empty() ? out_freq_mhz : gpu_freq_table.front();
 				if (max_gpu_freq_mhz > 0 and out_freq_mhz > 0) {
-					out_usage_percent = (out_freq_mhz / max_gpu_freq_mhz) * 100.0;
-					if (do_debug) Logger::debug("AppleSiliconGpu: Usage = {}% (freq={}MHz max={}MHz)",
-					                            out_usage_percent, out_freq_mhz, max_gpu_freq_mhz);
+					out_usage_percent = (std::max(out_freq_mhz, min_freq_mhz) * usage_ratio / max_gpu_freq_mhz) * 100.0;
+					if (do_debug) Logger::debug("AppleSiliconGpu: Usage = {}% (avg_freq={}MHz max={}MHz active_ratio={})",
+					                            out_usage_percent, out_freq_mhz, max_gpu_freq_mhz, usage_ratio);
 				} else if (total_time > 0) {
-					out_usage_percent = (static_cast<double>(active_time) / static_cast<double>(total_time)) * 100.0;
-					if (do_debug) Logger::debug("AppleSiliconGpu: Usage = {}% (state-based, active={} total={} ns)",
+					out_usage_percent = usage_ratio * 100.0;
+					if (do_debug) Logger::debug("AppleSiliconGpu: Usage = {}% (residency-only, active={} total={} ns)",
 					                            out_usage_percent, active_time, total_time);
 				}
 				out_usage_percent = std::min(100.0, std::max(0.0, out_usage_percent));
@@ -580,6 +609,25 @@ namespace Gpu {
 					if (do_debug) Logger::debug("AppleSiliconGpu: Unknown energy unit '{}', assuming nJ", unit);
 				}
 			}
+
+			//? CPU package power from "Energy Model" / "CPU Energy" (aggregate of all P/E core clusters)
+			//? and Neural Engine power from "Energy Model" / "ANE". Both are clean top-level
+			//? aggregates, so match exactly to avoid double-counting per-cluster sub-channels.
+			if (group == "Energy Model" and (channel_name == "CPU Energy" or channel_name == "ANE")) {
+				std::string unit = cf_string_to_string(IOReportChannelGetUnitLabel(channel));
+				int64_t energy_value = IOReportSimpleGetIntegerValue(channel, 0);
+
+				double joules;
+				if (unit == "mJ") joules = energy_value / 1000.0;
+				else if (unit == "uJ") joules = energy_value / 1000000.0;
+				else if (unit == "nJ") joules = energy_value / 1000000000.0;
+				else joules = energy_value / 1000000000.0;  // assume nJ if unknown
+
+				if (channel_name == "CPU Energy") cpu_energy_joules += joules;
+				else ane_energy_joules += joules;
+
+				if (do_debug) Logger::debug("AppleSiliconGpu: {} channel: value={} unit='{}'", channel_name, energy_value, unit);
+			}
 		}
 
 		if (do_debug and not found_gpuph) {
@@ -594,6 +642,12 @@ namespace Gpu {
 			out_power_watts = gpu_energy_joules / elapsed_seconds;
 			if (do_debug) Logger::debug("AppleSiliconGpu: Power = {} W (energy = {} J, elapsed = {} s)",
 			              out_power_watts, gpu_energy_joules, elapsed_seconds);
+		}
+		if (elapsed_seconds > 0 and cpu_energy_joules > 0) {
+			out_cpu_watts = cpu_energy_joules / elapsed_seconds;
+		}
+		if (elapsed_seconds > 0 and ane_energy_joules > 0) {
+			out_ane_watts = ane_energy_joules / elapsed_seconds;
 		}
 
 		//? Calculate average temperature
@@ -639,14 +693,19 @@ namespace Gpu {
 					double usage_percent = 0.0;
 					double power_watts = 0.0;
 					double temp_celsius = 0.0;
+					double cpu_watts = 0.0;
+					double ane_watts = 0.0;
 
-					parse_channels(delta, elapsed_seconds, freq_mhz, usage_percent, power_watts, temp_celsius);
+					parse_channels(delta, elapsed_seconds, freq_mhz, usage_percent, power_watts, temp_celsius, cpu_watts, ane_watts);
 
 					metrics.gpu_freq_mhz = freq_mhz;
 					metrics.gpu_usage_percent = usage_percent;
 					metrics.gpu_power_watts = power_watts;
 					metrics.gpu_temp_celsius = temp_celsius;
 					metrics.gpu_freq_max_mhz = max_gpu_freq_mhz;
+					metrics.cpu_power_watts = cpu_watts;
+					metrics.ane_power_watts = ane_watts;
+					metrics.soc_power_watts = cpu_watts + power_watts + ane_watts;
 
 					if (do_debug) {
 						Logger::debug("AppleSiliconGpu: collect() - freq={}MHz usage={}% power={}W temp={}C elapsed={}s",
@@ -677,7 +736,28 @@ namespace Gpu {
 			}
 		}
 
+		//? Thermal-pressure level (drives the throttle indicator)
+		metrics.thermal_pressure = read_thermal_pressure();
+
 		return metrics;
+	}
+
+	//? Reads NSProcessInfo.thermalState via the objc runtime (no ObjC source needed; links -framework Foundation).
+	//? Returns 0 nominal, 1 fair, 2 serious, 3 critical, or -1 if the API is unavailable.
+	int AppleSiliconGpu::read_thermal_pressure() {
+		static Class pi_class = objc_getClass("NSProcessInfo");
+		static SEL process_info = sel_registerName("processInfo");
+		static SEL thermal_state = sel_registerName("thermalState");
+		if (pi_class == nullptr) return -1;
+
+		using id_msg = id (*)(id, SEL);
+		using long_msg = long (*)(id, SEL);
+		id pi = ((id_msg)objc_msgSend)((id)pi_class, process_info);
+		if (pi == nullptr) return -1;
+
+		long state = ((long_msg)objc_msgSend)(pi, thermal_state);
+		if (state < 0 or state > 3) return -1;
+		return static_cast<int>(state);
 	}
 
 }  // namespace Gpu

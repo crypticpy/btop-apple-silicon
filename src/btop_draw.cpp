@@ -900,19 +900,69 @@ namespace Cpu {
 			}
 		}
 
-		//? Load average
+		//? Load average (with per-cluster perflevel load summary on the left)
 		if (cy < b_height - 1 and cc <= b_columns) {
 			cy = b_height - 2 - n_gpus_to_show;
 
 			string load_avg_pre = "Load avg:";
 			string load_avg;
-
 			for (const auto& val : cpu.load_avg) {
 				load_avg += fmt::format(" {:.2f}", val);
 			}
 
 			int len = load_avg_pre.size() + load_avg.size();
 			out += Mv::to(b_y + cy, b_x + 1) + string(max(b_width - len - 2, 0), ' ') + Theme::c("main_fg") + Fx::b + load_avg_pre + Fx::ub + load_avg;
+
+			//? Left strip on the load-average row: perflevel cluster loads, then SoC power / ANE /
+			//? thermal-throttle. Each segment is appended only while it still clears the load average.
+			{
+				const int avail = b_width - len - 2;   // free columns on the left
+				string strip; int used = 0;
+				auto fits = [&](int extra) { return used + extra + 1 < avail; };
+
+				//? Per-cluster (perflevel) load percentages
+				for (size_t c = 0; c < Cpu::core_clusters.size(); c++) {
+					const auto& cl = Cpu::core_clusters[c];
+					long long val = (cmp_less(c, cpu.cluster_percent.size()) and not cpu.cluster_percent.at(c).empty())
+						? cpu.cluster_percent.at(c).back() : 0;
+					const string nm = uresize(cl.name, 12);
+					const int seg = (c > 0 ? 2 : 0) + (int)nm.size() + 2 + (int)to_string(val).size();
+					if (not fits(seg)) break;
+					if (c > 0) strip += "  ";
+					strip += Theme::c("main_fg") + Fx::b + nm + Fx::ub + " "
+						+ Theme::g("cpu").at(clamp(val, 0ll, 100ll)) + to_string(val) + Theme::c("main_fg") + "%";
+					used += seg;
+				}
+
+				//? Total SoC compute power (CPU+GPU+ANE) and Neural Engine power (Apple Silicon)
+				if (Cpu::soc_power_watts > 0.0) {
+					auto wfmt = [](double w) { return fmt::format("{:.{}f}", w, w < 10.0 ? 1 : 0); };
+					const string soc_w = wfmt(Cpu::soc_power_watts);
+					const string ane_w = wfmt(Cpu::ane_power_watts);
+					const string sep = (used > 0 ? "  "s : ""s);
+					const int seg = (int)sep.size() + 12 + (int)soc_w.size() + (int)ane_w.size();  // "SoC <w>W  ANE <w>W"
+					if (fits(seg)) {
+						const bool ane_active = Cpu::ane_power_watts >= 0.1;
+						strip += sep
+							+ Theme::c("main_fg") + Fx::b + "SoC " + Fx::ub
+							+ Theme::g("cached").at(clamp((long long)round(Cpu::soc_power_watts), 0ll, 100ll)) + soc_w + Theme::c("main_fg") + "W"
+							+ "  " + Theme::c("main_fg") + Fx::b + "ANE " + Fx::ub
+							+ (ane_active ? Theme::g("cached").at(100) : Theme::c("inactive_fg")) + ane_w + Theme::c("main_fg") + "W";
+						used += seg;
+					}
+				}
+
+				//? Thermal-throttle indicator: only shown when the OS reports serious/critical pressure
+				if (Cpu::thermal_pressure >= 2) {
+					const string thr = Cpu::thermal_pressure >= 3 ? "THROTTLING!" : "THROTTLING";
+					const string sep = (used > 0 ? "  "s : ""s);
+					if (fits((int)sep.size() + (int)thr.size()))
+						strip += sep + Fx::b + Theme::g("temp").at(Cpu::thermal_pressure >= 3 ? 100 : 80) + thr + Fx::ub + Theme::c("main_fg");
+				}
+
+				if (not strip.empty())
+					out += Mv::to(b_y + cy, b_x + 1) + strip;
+			}
 		}
 
 	#ifdef GPU_SUPPORT
@@ -1210,6 +1260,13 @@ namespace Mem {
 				else
 					mem_meters[name] = Draw::Meter{mem_meter, name};
 			}
+			//? Memory pressure meter/graph (macOS) — "used" gradient so it runs green->red
+			if (not safeVal(mem.percent, "pressure"s).empty()) {
+				if (use_graphs)
+					mem_graphs["pressure"] = Draw::Graph{mem_meter, graph_height, "used", safeVal(mem.percent, "pressure"s), graph_symbol};
+				else
+					mem_meters["pressure"] = Draw::Meter{mem_meter, "used"};
+			}
 			if (show_swap and has_swap) {
 				for (const auto& name : swap_names) {
 					if (use_graphs)
@@ -1292,6 +1349,27 @@ namespace Mem {
 		bool big_mem = mem_width > 21;
 
 		out += Mv::to(y + 1, x + 2) + Theme::c("title") + Fx::b + "Total:" + rjust(floating_humanizer(totalMem), mem_width - 9) + Fx::ub + Theme::c("main_fg");
+		//? Memory pressure row (macOS): wired+compressed bytes on the right, % bar below, green->red
+		if (not safeVal(mem.percent, "pressure"s).empty()) {
+			const long long pct = safeVal(mem.percent, "pressure"s).back();
+			const string humanized = floating_humanizer(safeVal(mem.stats, "pressure"s));
+			const int p_offset = max(0, divider.empty() ? 9 - (int)humanized.size() : 0);
+			const string graphics = (
+				use_graphs and mem_graphs.contains("pressure") ? mem_graphs.at("pressure")(safeVal(mem.percent, "pressure"s), redraw or data_same)
+				: mem_meters.contains("pressure") ? mem_meters.at("pressure")(pct)
+				: "");
+			if (mem_size > 2) {
+				out += Mv::to(y+1+cy, x+1+cx) + divider + string(big_mem ? "Pressure" : "Press") + ":"
+					+ Mv::to(y+1+cy, x+cx + mem_width - 2 - (int)humanized.size()) + (divider.empty() ? Mv::l(p_offset) + string(" ") * p_offset + humanized : trans(humanized))
+					+ Mv::to(y+2+cy, x+cx + (graph_height >= 2 ? 0 : 1)) + graphics + up + rjust(to_string(pct) + "%", 4);
+				cy += (graph_height == 0 ? 2 : graph_height + 1);
+			}
+			else {
+				out += Mv::to(y+1+cy, x+1+cx) + ljust((mem_size > 1 ? "Press" : "P"), (mem_size > 1 ? 5 : 1)) + (graph_height >= 2 ? "" : " ")
+					+ graphics + Theme::c("title") + rjust(to_string(pct) + "%", (mem_size > 1 ? 9 : 7));
+				cy += (graph_height == 0 ? 1 : graph_height);
+			}
+		}
 		vector<string> comb_names (mem_names.begin(), mem_names.end());
 		if (show_swap and has_swap and not swap_disk) comb_names.insert(comb_names.end(), swap_names.begin(), swap_names.end());
 		for (const auto& name : comb_names) {

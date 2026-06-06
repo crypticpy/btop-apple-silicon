@@ -57,6 +57,10 @@ namespace Gpu {
 		double gpu_freq_max_mhz = 0.0;       // Maximum GPU frequency in MHz
 		double gpu_power_watts = 0.0;        // GPU power consumption in watts
 		double gpu_temp_celsius = 0.0;       // GPU temperature in Celsius
+		double cpu_power_watts = 0.0;        // CPU package power in watts (IOReport "CPU Energy")
+		double ane_power_watts = 0.0;        // Neural Engine power in watts (IOReport "ANE")
+		double soc_power_watts = 0.0;        // Total SoC compute power: CPU + GPU + ANE
+		int    thermal_pressure = -1;        // NSProcessInfo thermalState: 0 nominal,1 fair,2 serious,3 critical; -1 unknown
 	};
 
 	//? Apple Silicon GPU collector class
@@ -108,10 +112,14 @@ namespace Gpu {
 		//? Get GPU temperature via IOHIDSensors or SMC
 		double get_gpu_temperature();
 
+		//? Read macOS thermal-pressure level (NSProcessInfo.thermalState) via the objc runtime; -1 if unavailable
+		int read_thermal_pressure();
+
 		//? Parse channel data from IOReport delta sample
 		void parse_channels(CFDictionaryRef delta, double elapsed_seconds,
 		                    double& out_freq_mhz, double& out_usage_percent,
-		                    double& out_power_watts, double& out_temp_celsius);
+		                    double& out_power_watts, double& out_temp_celsius,
+		                    double& out_cpu_watts, double& out_ane_watts);
 	};
 
 	//? Global Apple Silicon GPU instance
