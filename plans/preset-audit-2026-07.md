@@ -1,0 +1,63 @@
+# Preset layout audit & redesign — 2026-07
+
+Baseline: PTY captures of preset0 / daily / Docker / Coding / Research / Media at 48×158 and
+44×120 (harness rebuilt per CLAUDE.md; Docker daemon was down, so the Docker table's populated
+layout is assessed from `plans/docker-box.md` + source, and the daemon-down state from capture).
+Cross-checked against `plans/preset-design-review.md` (rejected findings honored) and
+`plans/objectives-and-roadmap.md` §6 settled decisions.
+
+## Audit findings (what the captures show)
+
+Reminder from the review doc: graphs fill right-to-left with history — sparse left regions in
+short captures are NOT dead space. The findings below survive that filter.
+
+1. **gpu0 is the lowest-density box on three pages** (Coding / Research / Media). A full-width
+   9–11-row band whose stats live in a nested ~65-col sub-frame: GPU meter row, PWR row, then a
+   hand-drawn `vram` sub-box that — with Apple's single usable vram row — renders a permanently
+   blank interior row and splits Total/Used/% across three insets (review #18, unfixable inside
+   the sub-box). Two levels of nested borders inside an already-bordered box.
+2. **SoC box right panel carries redundant text and idle rows** (Research / Media). "Now N.NW
+   compute" duplicates the hero header 4 rows above it; the peak readout is printed twice
+   ("↑20.8W" header + "peak 20.8W" panel); one interior row is entirely unused below
+   Batt/Thermal. Meanwhile the page's biggest telemetry gap goes unserved:
+3. **Research has zero memory signal.** The profile's workload (long ML runs — a 12 GiB python
+   process was live in the baseline) is exactly the one where unified-memory pressure kills you,
+   and the page shows nothing. Roadmap item 2 ("mem-pressure headline") lands here.
+4. **Coding spends a full-width band on gpu0 that one line already covers.** When gpu0 is
+   hidden, the CPU box folds a GPU brief into the M5 Max frame (util% + spark + vram + temp + W —
+   verified live on the Docker capture). Dropping gpu0 from the preset hands ~9 rows to proc/mem,
+   the boxes a coding session actually reads.
+5. **Docker daemon-down state is a bare message in an 11-row void.** Fine as a state, but it
+   answers nothing ("is this btop's fault? do I start Docker?").
+6. Minor, noted-not-fixed: Docker-page mem box leaves ~2 blank rows (stock remainder sizing);
+   net box auto-selected `lo0` in the sandbox (real machine picks the active interface; `net_iface`
+   can pin it). Populated Docker table not re-audited (E2 shipped it; daemon was down).
+
+## Redesign (approved direction: boxes aren't sacred, new modules allowed)
+
+- **U1 — Coding preset drops gpu0** → `Coding@cpu:0:default,mem:0:default,proc:0:default`.
+  GPU stays visible via the folded CPU-box brief. Proc/mem absorb the band.
+- **U2 — SoC right panel: replace redundancy with a memory cluster.** Drop "Now … compute"
+  (duplicate of hero), keep Wall in the header-adjacent line only if room, keep Headroom/Batt.
+  When `not Mem::shown` (Research), the freed rows show `Mem` used/total meter + `Press N%`
+  — fed by a new lightweight osx sampler (host_statistics64 wired+compressed, same formula as
+  `Mem::collect`) exported as `Cpu::` globals, sampled only when the SoC box is shown. Media
+  (mem box present) keeps the panel deduped per the fork's existing power-row precedent.
+- **U3 — Apple GPU dashboard (interior-only V1, roadmap item 3).** Gate an Apple branch in
+  `Gpu::draw` + skip the nested sub-frame `createBox` under `__APPLE__`. Mirror the SoC box's
+  design language: left instrument cluster (GPU util meter + temp, PWR, VRAM used/total meter —
+  all on the SoC bar-cap idiom), right trend panel (util history + peak). Kills the vram
+  sub-box (and with it the settled #18/#19 geometry traps — they apply to the sub-box being
+  removed, not to this). No height/geometry change: same band, denser interior. Generic
+  NVIDIA/Intel path untouched.
+- **U4 — Docker daemon-down hint**: one dim line under the message ("start Docker Desktop /
+  check DOCKER_HOST — the panel populates automatically").
+
+Explicitly not done: idle-aware reflow (roadmap #4, high risk), SoC height cut Phase 2 (height
+contract refactor is a prerequisite), fan RPM (separate probe-first spike), mem compact-layout
+remainder rows (stock sizing, low value).
+
+## Verification
+
+Wide + compact recaptures per touched preset; ctest; raw-ANSI spot-check for the new meters'
+gradients; real-terminal eyeball list at the end.

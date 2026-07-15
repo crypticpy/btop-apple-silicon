@@ -23,6 +23,10 @@ make clean                       # remove obj/; distclean also removes bin/
 Harmless build warnings: unused `-framework`, `-fstack-clash-protection`. The Makefile auto-detects
 PLATFORM/ARCH and selects `src/<platform>/btop_collect.cpp`; macos/arm64 enables `-DGPU_SUPPORT`.
 
+**Sandbox gotcha**: GPU detection shells out to `sysctl -n machdep.cpu.brand_string`; in a sandboxed
+shell that call can fail, silently flipping `GPU_SUPPORT=false` and breaking the link with missing
+`Gpu::`/`Soc::` symbols. If that happens, force it: `make -B GPU_SUPPORT=true -j$(sysctl -n hw.ncpu)`.
+
 ## Tests
 
 Tests are CMake + GoogleTest only (the Makefile does not build them):
@@ -44,6 +48,10 @@ Unit tests don't cover rendering. Validate visual/layout changes with a PTY capt
 **isolated** config, never the user's live config:
 
 - Harness: `/tmp/btopcap_env.py` (pyte) via venv `/tmp/btv/bin/python`; `CAP_ROWS`/`CAP_COLS` set size.
+  **These live in `/tmp` and vanish on reboot — check they exist before relying on them.** To recreate:
+  `python3 -m venv /tmp/btv && /tmp/btv/bin/pip install pyte`, then a small script that forks
+  `bin/btop` in a `pty` at `CAP_ROWS`×`CAP_COLS` with the isolated env below, feeds output through a
+  `pyte.Screen` for N seconds, and dumps the screen text.
 - Isolated config: `XDG_CONFIG_HOME=/tmp/<dir>` and the file MUST be at `<dir>/btop/btop.conf`
   (the `btop/` subdir is required, or btop silently uses defaults).
 - Capture wide (~48×158) and compact (~44×120). The **Docker box needs ≥30s** to capture — async
@@ -126,6 +134,8 @@ The running instance stays on the old inode until relaunched — tell the user t
 
 ## Conventions
 
+- **Code style follows upstream** (see `CONTRIBUTING.md`): tab indentation (width 4), alternative
+  operators `and`/`or`/`not` instead of `&&`/`||`/`!`, opening `{` on the same line.
 - Conventional commit prefixes; use the `(osx)` scope for Apple-specific work
   (`feat(osx):`, `fix(osx):`). End commit messages with
   `Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>`.
