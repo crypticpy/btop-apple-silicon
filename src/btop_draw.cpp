@@ -1619,6 +1619,12 @@ namespace Docker {
 			const int row = y + 1 + inner_h / 2;
 			const int col = x + 1 + max(0, (inner_w - (int)Tools::ulen(msg)) / 2);
 			out += Mv::to(row, col) + Theme::c("inactive_fg") + msg + Theme::c("main_fg");
+			//? Daemon-down: say what to do about it, not just that it happened
+			if (not dock.available and not dock.error.empty() and row + 1 <= y + inner_h) {
+				const string hint = "start Docker Desktop or check DOCKER_HOST — the panel populates on its own";
+				const int hcol = x + 1 + max(0, (inner_w - (int)Tools::ulen(hint)) / 2);
+				out += Mv::to(row + 1, hcol) + Theme::c("inactive_fg") + Tools::uresize(hint, (size_t)inner_w) + Theme::c("main_fg");
+			}
 			redraw = false;
 			return out + Fx::reset;
 		}
