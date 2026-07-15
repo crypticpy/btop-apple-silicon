@@ -3066,7 +3066,7 @@ namespace Draw {
 			if (swap_up_down)
 				box += createBox(b_x, b_y, b_width, b_height, "", false, "upload", "download", 0, true);
 			else
-				box += createBox(b_x, b_y, b_width, b_height, "", false, "download", "upload");
+				box += createBox(b_x, b_y, b_width, b_height, "", false, "download", "upload", 0, true);
 		}
 
 		//* Calculate and draw proc box outlines
