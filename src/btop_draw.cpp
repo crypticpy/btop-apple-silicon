@@ -1366,6 +1366,7 @@ namespace Soc {
 	string box;
 
 	Draw::Graph trend_graph;
+	Draw::Graph trend_panel_graph;
 	Draw::Meter wall_meter;
 	Draw::Meter cpu_meter, gpu_meter, ane_meter, dram_meter;  //? component bars, each auto-ranged to its own peak
 	soc_info current_soc;
@@ -1389,6 +1390,7 @@ namespace Soc {
 
 		auto tty_mode = Config::getB("tty_mode");
 		const string graph_symbol = (tty_mode ? "tty"s : Config::getS("graph_symbol_cpu"));
+		const auto& graph_bg = Symbols::graph_symbols.at((graph_symbol == "default" ? Config::getS("graph_symbol") + "_up" : graph_symbol + "_up")).at(6);
 		string out;
 		out.reserve(width * height);
 
@@ -1431,10 +1433,17 @@ namespace Soc {
 		const int val_col_end  = comp_meter_w + 12;  //? offset from x+1 to the right edge of the "NN.NW" value column
 		const string peak_lbl  = up + wfmt(graph_max / 10.0) + "W";   //? trend full-scale readout
 		const int spark_w = clamp(val_col_end - hdr_w - 12, 8, 28);
+		const int left_panel_w = min(inner_w, max(val_col_end + 11, 68));
+		const bool show_trend_panel = inner_w - left_panel_w >= 34 and height >= 10;
+		const int trend_panel_x = x + 1 + left_panel_w + 2;
+		const int trend_panel_w = show_trend_panel ? inner_w - left_panel_w - 2 : 0;
+		const int trend_panel_h = show_trend_panel ? clamp(height - 6, 2, 5) : 0;
 
 		if (redraw) {
 			out += box;
 			trend_graph = Draw::Graph{spark_w, 1, "cpu", soc.soc_power, graph_symbol, false, true, graph_max};
+			if (show_trend_panel)
+				trend_panel_graph = Draw::Graph{trend_panel_w, trend_panel_h, "cpu", soc.soc_power, graph_symbol, false, true, graph_max};
 			cpu_meter  = Draw::Meter{comp_meter_w, "cpu"};
 			gpu_meter  = Draw::Meter{comp_meter_w, "cpu"};
 			ane_meter  = Draw::Meter{comp_meter_w, "cached"};
@@ -1453,6 +1462,49 @@ namespace Soc {
 			const int peak_vis = (int)peak_lbl.size() - (tty ? 0 : 2);  // "↑" is 3 bytes / 1 column
 			out += Mv::to(ry, x + 1 + val_col_end - peak_vis) + Theme::c("inactive_fg") + peak_lbl + Theme::c("main_fg");
 			ry++;
+		}
+
+		//? Wide Research/Media layouts leave the right half of the SoC band empty once meters are capped.
+		//? Spend that space on history and budget context instead of stretching the bars back into dead canvas.
+		if (show_trend_panel) {
+			for (int rr = 0; rr <= bottom - y - 1; ++rr)
+				out += Mv::to(y + 1 + rr, trend_panel_x) + string((size_t)trend_panel_w, ' ');
+
+			const string peak = "peak " + wfmt(graph_max / 10.0) + "W";
+			out += Mv::to(y + 1, trend_panel_x) + Theme::c("title") + Fx::b + "SoC trend" + Fx::ub;
+			if ((int)ulen(peak) + 11 < trend_panel_w)
+				out += Mv::to(y + 1, trend_panel_x + trend_panel_w - (int)ulen(peak)) + Theme::c("inactive_fg") + peak;
+			for (int gr = 0; gr < trend_panel_h; ++gr)
+				out += Mv::to(y + 2 + gr, trend_panel_x) + Theme::c("inactive_fg") + graph_bg * trend_panel_w;
+			bool has_trend = false;
+			for (const auto v : soc.soc_power) {
+				if (v > 0) {
+					has_trend = true;
+					break;
+				}
+			}
+			if (has_trend)
+				out += Mv::to(y + 2, trend_panel_x) + trend_panel_graph(soc.soc_power, data_same or redraw);
+
+			int sr = y + 2 + trend_panel_h;
+			if (sr <= bottom) {
+				string now = "Now " + wfmt(Cpu::soc_power_watts) + "W compute";
+				if (Cpu::wall_power_watts > 0.0 and trend_panel_w >= 30)
+					now += "  Wall " + wfmt(Cpu::wall_power_watts) + "W";
+				out += Mv::to(sr++, trend_panel_x) + Theme::c("main_fg") + Fx::b + uresize(now, (size_t)trend_panel_w) + Fx::ub;
+			}
+			if (sr <= bottom) {
+				string budget;
+				if (Cpu::adapter_max_watts > 0 and Cpu::wall_power_watts > 0.0)
+					budget = "Headroom " + wfmt(max(0.0, (double)Cpu::adapter_max_watts - Cpu::wall_power_watts)) + "W";
+				if (std::abs(Cpu::battery_power_watts) >= 0.1) {
+					const bool chg = Cpu::battery_power_watts > 0.0;
+					if (not budget.empty()) budget += "  ";
+					budget += "Batt " + string(chg ? "+" : "-") + wfmt(std::abs(Cpu::battery_power_watts)) + "W";
+				}
+				if (budget.empty()) budget = "Adapter telemetry idle";
+				out += Mv::to(sr, trend_panel_x) + Theme::c("inactive_fg") + uresize(budget, (size_t)trend_panel_w);
+			}
 		}
 
 		//? Component power bars on one shared scale; the watt value sits in a fixed column right of each bar.
