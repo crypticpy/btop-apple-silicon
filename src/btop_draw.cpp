@@ -1184,9 +1184,147 @@ namespace Gpu {
 	vector<Draw::Meter> pwr_meter_vec = {};
 	vector<Draw::Meter> enc_meter_vec = {};
 	vector<string> box = {};
+#ifdef __APPLE__
+	//? Apple Silicon dashboard (interior-only redesign) elements, sized lazily per gpu
+	vector<Draw::Graph> apple_spark_vec = {}, apple_trend_vec = {};
+	vector<Draw::Meter> apple_util_meter_vec = {}, apple_pwr_meter_vec = {}, apple_vram_meter_vec = {}, apple_temp_meter_vec = {};
+#endif
+
+#ifdef __APPLE__
+	//? Apple Silicon GPU dashboard. The generic layout (nested stats sub-frame + vram sub-box)
+	//? wastes most of the band on Apple, where vram has a single usable row and there is no
+	//? enc/dec or PCIe. Draw straight into the band interior with the SoC box's design language:
+	//? left instrument cluster (capped meters, fixed value column), right utilization trend panel.
+	string draw_apple(const gpu_info& gpu, unsigned long index, bool force_redraw, bool data_same) {
+		auto& x = x_vec[index];
+		auto& y = y_vec[index];
+		if (force_redraw) redraw[index] = true;
+
+		auto tty_mode = Config::getB("tty_mode");
+		auto& temp_scale = Config::getS("temp_scale");
+		const bool show_temps = gpu.supported_functions.temp_info and Config::getB("check_temp") and not gpu.temp.empty();
+		const string graph_symbol = (tty_mode ? "tty"s : Config::getS("graph_symbol_gpu"));
+		const auto& graph_bg = Symbols::graph_symbols.at((graph_symbol == "default" ? Config::getS("graph_symbol") + "_up" : graph_symbol + "_up")).at(6);
+		string out;
+		out.reserve(width * b_height_vec[index]);
+
+		const int height = b_height_vec[index] + 2;  //? calcSizes leaves the band's interior height here
+		const int inner_w = max(1, width - 2);
+		const int bottom = y + height - 2;           //? last interior row we may draw on
+		auto wfmt = [](double w) { return fmt::format("{:.{}f}", w, (w < 100.0 ? 1 : 0)); };
+
+		const auto& util_hist = safeVal(gpu.gpu_percent, "gpu-totals"s);
+		const long long util = util_hist.empty() ? 0 : util_hist.back();
+
+		//? Same bar-cap idiom as the SoC box: meters stop growing so the value column stays
+		//? close to its bar, and the leftover right half becomes a history panel instead.
+		const int comp_meter_w = clamp(inner_w - 24, 10, 46);
+		const int val_col_end = comp_meter_w + 12;   //? offset from x+1 to the end of the "  NNN" value column
+		const int hdr_w = 8;                         //? fixed visible width of "GPU 100%"
+		const int spark_w = clamp(val_col_end - hdr_w - 12, 8, 28);
+		const int left_panel_w = min(inner_w, max(val_col_end + 24, 68));
+		const bool show_trend_panel = inner_w - left_panel_w >= 34 and height >= 8;
+		const int trend_panel_x = x + 1 + left_panel_w + 2;
+		const int trend_panel_w = show_trend_panel ? inner_w - left_panel_w - 2 : 0;
+		const int trend_panel_h = show_trend_panel ? clamp(height - 3, 2, 8) : 0;
+
+		if (apple_util_meter_vec.size() <= index) {
+			apple_spark_vec.resize(index + 1); apple_trend_vec.resize(index + 1);
+			apple_util_meter_vec.resize(index + 1); apple_pwr_meter_vec.resize(index + 1);
+			apple_vram_meter_vec.resize(index + 1); apple_temp_meter_vec.resize(index + 1);
+		}
+
+		if (redraw[index]) {
+			out += box[index];
+			apple_spark_vec[index] = Draw::Graph{spark_w, 1, "cpu", util_hist, graph_symbol, false, true};
+			if (show_trend_panel)
+				apple_trend_vec[index] = Draw::Graph{trend_panel_w, trend_panel_h, "cpu", util_hist, graph_symbol, false, true};
+			apple_util_meter_vec[index] = Draw::Meter{comp_meter_w, "cpu"};
+			apple_pwr_meter_vec[index]  = Draw::Meter{comp_meter_w, "cached"};
+			apple_vram_meter_vec[index] = Draw::Meter{comp_meter_w, "used"};
+			apple_temp_meter_vec[index] = Draw::Meter{comp_meter_w, "temp"};
+		}
+
+		int ry = y + 1;
+
+		//? Header: bold hero utilization, compact sparkline, right-aligned clock speed.
+		if (ry <= bottom) {
+			const string hero = "GPU " + to_string(util);
+			out += Mv::to(ry, x + 1) + Fx::ub + Fx::b + Theme::c("title") + hero + Fx::ub + Theme::c("main_fg") + "%"
+				+ string(max(0, hdr_w + 2 - (int)hero.size() - 1), ' ');
+			out += Mv::to(ry, x + 1 + hdr_w + 2) + apple_spark_vec[index](util_hist, data_same or redraw[index]);
+			if (gpu.supported_functions.gpu_clock)
+				out += Mv::to(ry, x + 1 + val_col_end - 8) + Theme::c("inactive_fg")
+					+ rjust(to_string(gpu.gpu_clock_speed) + " MHz", 8) + Theme::c("main_fg");
+			ry++;
+		}
+
+		//? Instrument rows: bar + value column, dim context after the column where useful.
+		auto comp_row = [&](const string& label, int pct, const string& val, const string& unit, Draw::Meter& m, const string& suffix = "") {
+			if (ry > bottom) return;
+			out += Mv::to(ry, x + 1) + Theme::c("main_fg") + Fx::b + label + Fx::ub + " "
+				+ m(pct) + " " + Theme::c("title") + rjust(val, 5) + Theme::c("main_fg") + unit;
+			if (not suffix.empty()) out += Theme::c("inactive_fg") + suffix + Theme::c("main_fg");
+			ry++;
+		};
+
+		comp_row("Util ", (int)clamp(util, 0ll, 100ll), to_string(util), "%", apple_util_meter_vec[index]);
+		if (gpu.supported_functions.pwr_usage) {
+			const auto& pwr_hist = safeVal(gpu.gpu_percent, "gpu-pwr-totals"s);
+			const int ppct = pwr_hist.empty() ? 0 : (int)clamp(pwr_hist.back(), 0ll, 100ll);
+			const string cap = gpu.pwr_max_usage > 0 ? " / " + to_string((int)round(gpu.pwr_max_usage / 1000.0)) + "W" : "";
+			comp_row("Power", ppct, wfmt(gpu.pwr_usage / 1000.0), "W", apple_pwr_meter_vec[index], ljust(cap, 8));
+		}
+		if (gpu.supported_functions.mem_used and gpu.supported_functions.mem_total and gpu.mem_total > 0) {
+			const auto& vram_hist = safeVal(gpu.gpu_percent, "gpu-vram-totals"s);
+			const int vpct = vram_hist.empty() ? 0 : (int)clamp(vram_hist.back(), 0ll, 100ll);
+			comp_row("VRAM ", vpct, to_string(vpct), "%", apple_vram_meter_vec[index],
+				ljust("  " + floating_humanizer(gpu.mem_used) + " / " + floating_humanizer(gpu.mem_total), 24));
+		}
+		if (show_temps) {
+			const auto [temp, unit] = celsius_to(gpu.temp.back(), temp_scale);
+			const int tpct = (int)clamp(gpu.temp.back() * 100 / max(1ll, gpu.temp_max), 0ll, 100ll);
+			comp_row("Temp ", tpct, to_string(temp), unit, apple_temp_meter_vec[index]);
+		}
+
+		//? Right half: utilization history on the fixed 0-100 scale, titled with the chip name.
+		if (show_trend_panel) {
+			for (int rr = 0; rr <= bottom - y - 1; ++rr)
+				out += Mv::to(y + 1 + rr, trend_panel_x) + string((size_t)trend_panel_w, ' ');
+
+			string name = Config::getS(std::string("custom_gpu_name") + (char)(shown_panels[index] + '0'));
+			if (name.empty()) name = gpu_names[shown_panels[index]];
+			long long window_peak = 0;
+			for (const auto v : util_hist) window_peak = max(window_peak, v);
+			const string peak = "peak " + to_string(window_peak) + "%";
+			out += Mv::to(y + 1, trend_panel_x) + Theme::c("title") + Fx::b
+				+ uresize(name, (size_t)max(1, trend_panel_w - (int)peak.size() - 2)) + Fx::ub;
+			out += Mv::to(y + 1, trend_panel_x + trend_panel_w - (int)peak.size()) + Theme::c("inactive_fg") + peak;
+			for (int gr = 0; gr < trend_panel_h; ++gr)
+				out += Mv::to(y + 2 + gr, trend_panel_x) + Theme::c("inactive_fg") + graph_bg * trend_panel_w;
+			bool has_util = false;
+			for (const auto v : util_hist) {
+				if (v > 0) {
+					has_util = true;
+					break;
+				}
+			}
+			if (has_util)
+				out += Mv::to(y + 2, trend_panel_x) + apple_trend_vec[index](util_hist, data_same or redraw[index]);
+		}
+
+		redraw[index] = false;
+		return out + Fx::reset;
+	}
+#endif
 
     string draw(const gpu_info& gpu, unsigned long index, bool force_redraw, bool data_same) {
 		if (Runner::stopping) return "";
+#ifdef __APPLE__
+		//? Apple Silicon gets a purpose-built dashboard; the nested-sub-frame layout below is
+		//? shaped around NVIDIA/Intel feature sets (enc/dec, PCIe, multi-row vram).
+		return draw_apple(gpu, index, force_redraw, data_same);
+#endif
 
 		auto& b_x = b_x_vec[index];
 		auto& b_y = b_y_vec[index];
@@ -2961,7 +3099,12 @@ namespace Draw {
 				string name = Config::getS(std::string("custom_gpu_name") + (char)(shown_panels[i]+'0'));
 				if (name.empty()) name = gpu_names[shown_panels[i]];
 
+#ifdef __APPLE__
+				//? The Apple dashboard draws straight into the band interior - no nested stats sub-frame
+				(void)name;
+#else
 				box[i] += createBox(b_x_vec[i], b_y_vec[i], b_width, b_height_vec[i], "", false, name.substr(0, b_width-5), "", 0, true);
+#endif
 				b_height_vec[i] = height - 2;
 			}
 		}
