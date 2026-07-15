@@ -1369,6 +1369,7 @@ namespace Soc {
 	Draw::Graph trend_panel_graph;
 	Draw::Meter wall_meter;
 	Draw::Meter cpu_meter, gpu_meter, ane_meter, dram_meter;  //? component bars, each auto-ranged to its own peak
+	Draw::Meter panel_mem_meter, panel_press_meter;  //? trend-panel memory cluster (soc shown without the mem box)
 	soc_info current_soc;
 	long long graph_max = 0;  //? Running full-scale for the trend sparkline, in deciwatts (auto-scaled like the Net box)
 	double peak_shared = 10.0;  //? single shared full-scale (watts) for all component bars: grow fast, decay slow
@@ -1435,9 +1436,14 @@ namespace Soc {
 		const int spark_w = clamp(val_col_end - hdr_w - 12, 8, 28);
 		const int left_panel_w = min(inner_w, max(val_col_end + 11, 68));
 		const bool show_trend_panel = inner_w - left_panel_w >= 34 and height >= 10;
+		//? Without the mem box on screen (Research) the panel carries a two-row memory cluster below the
+		//? graph; with it (Media) those rows would be redundant, so the graph takes the space instead.
+		const bool panel_mem = show_trend_panel and not Mem::shown;
+		const int panel_ctx_rows = panel_mem ? 3 : 1;  //? rows under the graph: [Mem, Press,] budget
 		const int trend_panel_x = x + 1 + left_panel_w + 2;
 		const int trend_panel_w = show_trend_panel ? inner_w - left_panel_w - 2 : 0;
-		const int trend_panel_h = show_trend_panel ? clamp(height - 6, 2, 5) : 0;
+		const int trend_panel_h = show_trend_panel ? clamp(height - 3 - panel_ctx_rows, 2, 7) : 0;
+		const int panel_meter_w = clamp(trend_panel_w - 30, 8, 46);
 
 		if (redraw) {
 			out += box;
@@ -1449,6 +1455,10 @@ namespace Soc {
 			ane_meter  = Draw::Meter{comp_meter_w, "cached"};
 			dram_meter = Draw::Meter{comp_meter_w, "cached"};
 			wall_meter = Draw::Meter{wall_meter_w, "temp"};
+			if (panel_mem) {
+				panel_mem_meter   = Draw::Meter{panel_meter_w, "used"};
+				panel_press_meter = Draw::Meter{panel_meter_w, "temp"};
+			}
 		}
 
 		int ry = y + 1;
@@ -1487,11 +1497,23 @@ namespace Soc {
 				out += Mv::to(y + 2, trend_panel_x) + trend_panel_graph(soc.soc_power, data_same or redraw);
 
 			int sr = y + 2 + trend_panel_h;
-			if (sr <= bottom) {
-				string now = "Now " + wfmt(Cpu::soc_power_watts) + "W compute";
-				if (Cpu::wall_power_watts > 0.0 and trend_panel_w >= 30)
-					now += "  Wall " + wfmt(Cpu::wall_power_watts) + "W";
-				out += Mv::to(sr++, trend_panel_x) + Theme::c("main_fg") + Fx::b + uresize(now, (size_t)trend_panel_w) + Fx::ub;
+			//? Memory cluster: unified memory matters to layouts that run without the mem box (Research).
+			//? Used = active+wired; Press = wired+compressed share of RAM (the macOS memory-pressure signal).
+			if (panel_mem and sr + 1 <= bottom) {
+				if (Cpu::mem_pressure_pct >= 0 and Cpu::mem_used_bytes >= 0) {
+					const uint64_t total = max((uint64_t)1, Mem::get_totalMem());
+					const int used_pct = (int)clamp((long long)llround((double)Cpu::mem_used_bytes * 100.0 / (double)total), 0ll, 100ll);
+					string used_str = floating_humanizer((uint64_t)Cpu::mem_used_bytes);
+					if (trend_panel_w >= 56) used_str += " / " + floating_humanizer(total);
+					out += Mv::to(sr++, trend_panel_x) + Theme::c("main_fg") + Fx::b + "Mem  " + Fx::ub + " "
+						+ panel_mem_meter(used_pct) + " " + Theme::c("title") + rjust(to_string(used_pct), 3) + Theme::c("main_fg") + "%  "
+						+ Theme::c("inactive_fg") + used_str + Theme::c("main_fg");
+					out += Mv::to(sr++, trend_panel_x) + Theme::c("main_fg") + Fx::b + "Press" + Fx::ub + " "
+						+ panel_press_meter(Cpu::mem_pressure_pct) + " " + Theme::c("title") + rjust(to_string(Cpu::mem_pressure_pct), 3) + Theme::c("main_fg") + "%";
+				} else {
+					out += Mv::to(sr++, trend_panel_x) + Theme::c("inactive_fg") + uresize("Mem sampling…", (size_t)trend_panel_w) + Theme::c("main_fg");
+					sr++;
+				}
 			}
 			if (sr <= bottom) {
 				string budget;

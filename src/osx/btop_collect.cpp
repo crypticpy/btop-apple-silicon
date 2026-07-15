@@ -839,6 +839,22 @@ namespace Cpu {
 		//? Whole-machine power telemetry (AppleSmartBattery); cheap IORegistry read each cycle
 		read_wall_power();
 
+#ifdef GPU_SUPPORT
+		//? Unified-memory snapshot for the SoC box's memory cluster. Only sampled when the soc
+		//? box is shown without the mem box (Research layout) — Mem::collect doesn't run then.
+		if (Soc::shown and not Mem::shown) {
+			vm_statistics64 p;
+			mach_msg_type_number_t info_size = HOST_VM_INFO64_COUNT;
+			if (host_statistics64(mach_host_self(), HOST_VM_INFO64, (host_info64_t)&p, &info_size) == 0 and Shared::totalMem > 0) {
+				Cpu::mem_used_bytes = (long long)(p.active_count + p.wire_count) * Shared::pageSize;
+				Cpu::mem_pressure_pct = (int)clamp((long long)round((double)((uint64_t)(p.wire_count + p.compressor_page_count) * Shared::pageSize) * 100 / Shared::totalMem), 0ll, 100ll);
+			}
+		} else {
+			Cpu::mem_used_bytes = -1;
+			Cpu::mem_pressure_pct = -1;
+		}
+#endif
+
 		return cpu;
 	}
 }  // namespace Cpu

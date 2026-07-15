@@ -47,6 +47,9 @@ namespace Cpu {
     int    adapter_max_watts = 0;
     double battery_power_watts = 0.0;
 
+    long long mem_used_bytes = -1;
+    int       mem_pressure_pct = -1;
+
 	string trim_name(string name) {
 		auto name_vec = ssplit(name);
 

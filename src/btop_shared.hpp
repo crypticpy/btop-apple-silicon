@@ -294,6 +294,11 @@ namespace Cpu {
 	extern int    adapter_max_watts;   // rated watts of the connected adapter (0 on battery)
 	extern double battery_power_watts; // battery flow: >0 charging, <0 discharging
 
+	//? Lightweight unified-memory snapshot for the SoC box's memory cluster, sampled in
+	//? Cpu::collect only when the soc box is shown without the mem box. -1 when unsampled.
+	extern long long mem_used_bytes;   // active + wired bytes
+	extern int       mem_pressure_pct; // wired + compressed share of RAM, 0-100
+
 	struct cpu_info {
 		std::unordered_map<string, deque<long long>> cpu_percent = {
 			{"total", {}},
