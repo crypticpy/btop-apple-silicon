@@ -61,3 +61,25 @@ remainder rows (stock sizing, low value).
 
 Wide + compact recaptures per touched preset; ctest; raw-ANSI spot-check for the new meters'
 gradients; real-terminal eyeball list at the end.
+
+## Status: shipped 2026-07-15
+
+All four units committed and verified (12 pyte captures: 6 presets × wide/compact; ctest green;
+raw-ANSI confirms used/temp/cached gradients on the new meters):
+
+- U1 `a75a231` — Coding preset drops gpu0; proc gains ~9 rows; folded GPU brief covers the loss.
+- U2 `ee7c8cb` — SoC trend panel: "Now …" line removed; Mem used/total + Press meters when the
+  mem box is hidden (Research), taller graph when it isn't (Media). Sampler in osx Cpu::collect
+  (`Cpu::mem_used_bytes` / `Cpu::mem_pressure_pct`, -1 = unsampled).
+- U3 `bc27a67` — Apple GPU dashboard replaces the nested sub-frame + vram sub-box: hero + spark
+  + MHz header, Util/Power/VRAM/Temp instrument rows, chip-named trend panel with window peak.
+  `__APPLE__`-gated; generic path untouched.
+- U4 `24d6199` — Docker daemon-down hint line.
+
+Eyeball items for a real terminal (mono captures can't verify color/fill magnitude): U2 Mem
+("used" gradient) and Press ("temp" gradient) meter fills at real load; U3 meter fills and the
+temp gradient on the Temp row; trend-panel graph color vs the SoC box.
+
+Install note: compiled preset defaults only seed fresh configs — the live
+`~/.config/btop/btop.conf` presets line needs the Coding entry migrated by hand (drop `gpu0:0:default`)
+when installing. Docker populated-table layout remains unaudited (daemon was down all session).
