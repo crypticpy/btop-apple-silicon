@@ -1186,7 +1186,7 @@ namespace Gpu {
 	vector<string> box = {};
 #ifdef __APPLE__
 	//? Apple Silicon dashboard (interior-only redesign) elements, sized lazily per gpu
-	vector<Draw::Graph> apple_spark_vec = {}, apple_trend_vec = {};
+	vector<Draw::Graph> apple_spark_vec = {}, apple_trend_vec = {}, apple_pwr_graph_vec = {};
 	vector<Draw::Meter> apple_util_meter_vec = {}, apple_pwr_meter_vec = {}, apple_vram_meter_vec = {}, apple_temp_meter_vec = {};
 #endif
 
@@ -1214,22 +1214,25 @@ namespace Gpu {
 		auto wfmt = [](double w) { return fmt::format("{:.{}f}", w, (w < 100.0 ? 1 : 0)); };
 
 		const auto& util_hist = safeVal(gpu.gpu_percent, "gpu-totals"s);
+		const auto& pwr_hist = safeVal(gpu.gpu_percent, "gpu-pwr-totals"s);
 		const long long util = util_hist.empty() ? 0 : util_hist.back();
 
 		//? Same bar-cap idiom as the SoC box: meters stop growing so the value column stays
 		//? close to its bar, and the leftover right half becomes a history panel instead.
-		const int comp_meter_w = clamp(inner_w - 24, 10, 46);
+		const int comp_meter_w = clamp(inner_w - 24, 10, max(46, inner_w * 9 / 20 - 36));
 		const int val_col_end = comp_meter_w + 12;   //? offset from x+1 to the end of the "  NNN" value column
 		const int hdr_w = 8;                         //? fixed visible width of "GPU 100%"
-		const int spark_w = clamp(val_col_end - hdr_w - 12, 8, 28);
+		const int spark_w = clamp(val_col_end - hdr_w - 12, 8, 46);
 		const int left_panel_w = min(inner_w, max(val_col_end + 24, 68));
 		const bool show_trend_panel = inner_w - left_panel_w >= 34 and height >= 8;
 		const int trend_panel_x = x + 1 + left_panel_w + 2;
 		const int trend_panel_w = show_trend_panel ? inner_w - left_panel_w - 2 : 0;
 		const int trend_panel_h = show_trend_panel ? clamp(height - 3, 2, 8) : 0;
+		const int pwr_graph_w = val_col_end;  //? power-history strip under the instruments
+		const int pwr_graph_h = clamp(bottom - y - 6, 0, 2);  //? 0 = no room below the four instruments
 
 		if (apple_util_meter_vec.size() <= index) {
-			apple_spark_vec.resize(index + 1); apple_trend_vec.resize(index + 1);
+			apple_spark_vec.resize(index + 1); apple_trend_vec.resize(index + 1); apple_pwr_graph_vec.resize(index + 1);
 			apple_util_meter_vec.resize(index + 1); apple_pwr_meter_vec.resize(index + 1);
 			apple_vram_meter_vec.resize(index + 1); apple_temp_meter_vec.resize(index + 1);
 		}
@@ -1243,6 +1246,8 @@ namespace Gpu {
 			apple_pwr_meter_vec[index]  = Draw::Meter{comp_meter_w, "cached"};
 			apple_vram_meter_vec[index] = Draw::Meter{comp_meter_w, "used"};
 			apple_temp_meter_vec[index] = Draw::Meter{comp_meter_w, "temp"};
+			if (gpu.supported_functions.pwr_usage and pwr_graph_h > 0)
+				apple_pwr_graph_vec[index] = Draw::Graph{pwr_graph_w, pwr_graph_h, "cached", pwr_hist, graph_symbol, false, false, 100};
 		}
 
 		int ry = y + 1;
@@ -1270,7 +1275,6 @@ namespace Gpu {
 
 		comp_row("Util ", (int)clamp(util, 0ll, 100ll), to_string(util), "%", apple_util_meter_vec[index]);
 		if (gpu.supported_functions.pwr_usage) {
-			const auto& pwr_hist = safeVal(gpu.gpu_percent, "gpu-pwr-totals"s);
 			const int ppct = pwr_hist.empty() ? 0 : (int)clamp(pwr_hist.back(), 0ll, 100ll);
 			const string cap = gpu.pwr_max_usage > 0 ? " / " + to_string((int)round(gpu.pwr_max_usage / 1000.0)) + "W" : "";
 			comp_row("Power", ppct, wfmt(gpu.pwr_usage / 1000.0), "W", apple_pwr_meter_vec[index], ljust(cap, 8));
@@ -1287,6 +1291,24 @@ namespace Gpu {
 			comp_row("Temp ", tpct, to_string(temp), unit, apple_temp_meter_vec[index]);
 		}
 
+		//? Power-history strip: the band inherits the cpu box height, so tall layouts leave dead
+		//? rows under the four instruments - spend them on pwr% history (thermal/battery context).
+		if (gpu.supported_functions.pwr_usage and pwr_graph_h > 0 and ry <= bottom - pwr_graph_h) {
+			const int gy = bottom - pwr_graph_h + 1;
+			out += Mv::to(gy - 1, x + 1) + Theme::c("inactive_fg") + "Power history" + Theme::c("main_fg");
+			for (int gr = 0; gr < pwr_graph_h; ++gr)
+				out += Mv::to(gy + gr, x + 1) + Theme::c("inactive_fg") + graph_bg * pwr_graph_w;
+			bool has_pwr = false;
+			for (const auto v : pwr_hist) {
+				if (v > 0) {
+					has_pwr = true;
+					break;
+				}
+			}
+			if (has_pwr)
+				out += Mv::to(gy, x + 1) + apple_pwr_graph_vec[index](pwr_hist, data_same or redraw[index]);
+		}
+
 		//? Right half: utilization history on the fixed 0-100 scale, titled with the chip name.
 		if (show_trend_panel) {
 			for (int rr = 0; rr <= bottom - y - 1; ++rr)
@@ -1298,8 +1320,8 @@ namespace Gpu {
 			for (const auto v : util_hist) window_peak = max(window_peak, v);
 			const string peak = "peak " + to_string(window_peak) + "%";
 			out += Mv::to(y + 1, trend_panel_x) + Theme::c("title") + Fx::b
-				+ uresize(name, (size_t)max(1, trend_panel_w - (int)peak.size() - 2)) + Fx::ub;
-			out += Mv::to(y + 1, trend_panel_x + trend_panel_w - (int)peak.size()) + Theme::c("inactive_fg") + peak;
+				+ uresize(name, (size_t)max(1, trend_panel_w - (int)peak.size() - 2)) + Fx::ub
+				+ Theme::c("inactive_fg") + "  " + peak;
 			for (int gr = 0; gr < trend_panel_h; ++gr)
 				out += Mv::to(y + 2 + gr, trend_panel_x) + Theme::c("inactive_fg") + graph_bg * trend_panel_w;
 			bool has_util = false;
@@ -1567,11 +1589,13 @@ namespace Soc {
 		const int hdr_w = 9;
 		//? Cap the bars so the watt value stays close to its label (no 150-col eye-travel) and so bar length,
 		//? on the shared scale, actually ranks the components. Wall shares the component width + value column.
-		const int comp_meter_w = clamp(inner_w - 22, 10, 46);
+		//? Past ~160 cols the cap grows with the terminal so cluster and trend panel keep a fixed
+		//? split instead of dumping every extra column into a dead middle.
+		const int comp_meter_w = clamp(inner_w - 22, 10, max(46, inner_w * 9 / 20 - 23));
 		const int wall_meter_w = comp_meter_w;
 		const int val_col_end  = comp_meter_w + 12;  //? offset from x+1 to the right edge of the "NN.NW" value column
 		const string peak_lbl  = up + wfmt(graph_max / 10.0) + "W";   //? trend full-scale readout
-		const int spark_w = clamp(val_col_end - hdr_w - 12, 8, 28);
+		const int spark_w = clamp(val_col_end - hdr_w - 12, 8, 46);
 		const int left_panel_w = min(inner_w, max(val_col_end + 11, 68));
 		const bool show_trend_panel = inner_w - left_panel_w >= 34 and height >= 10;
 		//? Without the mem box on screen (Research) the panel carries a two-row memory cluster below the
@@ -1581,7 +1605,7 @@ namespace Soc {
 		const int trend_panel_x = x + 1 + left_panel_w + 2;
 		const int trend_panel_w = show_trend_panel ? inner_w - left_panel_w - 2 : 0;
 		const int trend_panel_h = show_trend_panel ? clamp(height - 3 - panel_ctx_rows, 2, 7) : 0;
-		const int panel_meter_w = clamp(trend_panel_w - 30, 8, 46);
+		const int panel_meter_w = clamp(trend_panel_w - 30, 8, comp_meter_w);
 
 		if (redraw) {
 			out += box;
@@ -1621,7 +1645,7 @@ namespace Soc {
 			const string peak = "peak " + wfmt(graph_max / 10.0) + "W";
 			out += Mv::to(y + 1, trend_panel_x) + Theme::c("title") + Fx::b + "SoC trend" + Fx::ub;
 			if ((int)ulen(peak) + 11 < trend_panel_w)
-				out += Mv::to(y + 1, trend_panel_x + trend_panel_w - (int)ulen(peak)) + Theme::c("inactive_fg") + peak;
+				out += Theme::c("inactive_fg") + "  " + peak;
 			for (int gr = 0; gr < trend_panel_h; ++gr)
 				out += Mv::to(y + 2 + gr, trend_panel_x) + Theme::c("inactive_fg") + graph_bg * trend_panel_w;
 			bool has_trend = false;
