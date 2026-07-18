@@ -226,6 +226,9 @@ void clean_quit(int sig) {
 	Gpu::Nvml::shutdown();
 	Gpu::Rsmi::shutdown();
 #endif
+#ifdef __APPLE__
+	Vu::teardown();
+#endif
 
 
 	if (Config::getB("save_config_on_exit")) {
@@ -639,6 +642,27 @@ namespace Runner {
 						throw std::runtime_error("Docker:: -> " + string{e.what()});
 					}
 				}
+
+				//? VU audio meter (system-output tap); tap chain released the moment the box hides
+				if (v_contains(conf.boxes, "vu"s)) {
+					try {
+						if (Global::debug) debug_timer("vu", collect_begin);
+
+						//? Start collect (snapshots the io-thread atomics; starts/rebuilds the tap)
+						auto& vu = Vu::collect(conf.no_update);
+
+						if (Global::debug) debug_timer("vu", draw_begin);
+
+						//? Draw box
+						if (not pause_output) output += Vu::draw(vu, conf.force_redraw, conf.no_update);
+
+						if (Global::debug) debug_timer("vu", draw_done);
+					}
+					catch (const std::exception& e) {
+						throw std::runtime_error("Vu:: -> " + string{e.what()});
+					}
+				}
+				else Vu::teardown();
 			#endif
 				//? MEM
 				if (v_contains(conf.boxes, "mem")) {
@@ -1164,7 +1188,17 @@ static auto configure_tty_mode(std::optional<bool> force_tty) {
 	if (cli.updates.has_value()) {
 		Config::set("update_ms", static_cast<int>(cli.updates.value()));
 	}
-	uint64_t update_ms = Config::getI("update_ms");
+	//? Effective tick interval: floors to vu_update_ms while the vu (audio meter) box is
+	//? shown - VU needles with 300 ms ballistics are unreadable at the default 2000 ms.
+	const auto effective_update_ms = []() -> uint64_t {
+		uint64_t u = Config::getI("update_ms");
+	#ifdef __APPLE__
+		if (v_contains(Config::current_boxes, "vu"s))
+			u = min(u, (uint64_t)Config::getI("vu_update_ms"));
+	#endif
+		return u;
+	};
+	uint64_t update_ms = effective_update_ms();
 	auto future_time = time_ms();
 
 	try {
@@ -1213,7 +1247,7 @@ static auto configure_tty_mode(std::optional<bool> force_tty) {
 			//? Start secondary collect & draw thread at the interval set by <update_ms> config value
 			if (time_ms() >= future_time and not Global::resized) {
 				Runner::run("all");
-				update_ms = Config::getI("update_ms");
+				update_ms = effective_update_ms();
 				future_time = time_ms() + update_ms;
 			}
 
@@ -1221,8 +1255,8 @@ static auto configure_tty_mode(std::optional<bool> force_tty) {
 			for (auto current_time = time_ms(); current_time < future_time; current_time = time_ms()) {
 
 				//? Check for external clock changes and for changes to the update timer
-				if (std::cmp_not_equal(update_ms, Config::getI("update_ms"))) {
-					update_ms = Config::getI("update_ms");
+				if (std::cmp_not_equal(update_ms, effective_update_ms())) {
+					update_ms = effective_update_ms();
 					future_time = time_ms() + update_ms;
 				}
 				else if (future_time - current_time > update_ms) {

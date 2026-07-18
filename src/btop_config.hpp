@@ -49,7 +49,7 @@ namespace Config {
 		,"gpu0", "gpu1", "gpu2", "gpu3", "gpu4", "gpu5", "soc"
 #endif
 #ifdef __APPLE__
-		,"docker"
+		,"docker", "vu"
 #endif
 		};
 	const vector<string> temp_scales = { "celsius", "fahrenheit", "kelvin", "rankine" };

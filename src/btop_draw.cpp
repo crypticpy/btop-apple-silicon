@@ -1932,6 +1932,232 @@ namespace Docker {
 #endif
 }
 
+namespace Vu {
+#ifdef __APPLE__
+	int width_p = 100, height_p = 14;
+	int min_width = 70, min_height = 11;
+	int width = 0, height = 0, total_height = 0;
+	int x = 1, y = 1, b_x = 1, b_y = 1, b_width = 0, b_height = 0;
+	bool shown = false, redraw = true;
+	string box;
+
+	Draw::Graph lufs_graph;
+	Draw::Meter bar_meter;
+	//? draw-side realtime state: dBFS peak-hold ticks and the clip LED latch
+	double hold_l = -99.0, hold_r = -99.0;
+	uint64_t hold_ms_l = 0, hold_ms_r = 0, led_ms = 0, prev_ms = 0;
+	long long led_clips = 0;
+	bool was_available = false;
+
+	string draw(const vu_info& vu, bool force_redraw, bool data_same) {
+		if (Runner::stopping) return "";
+		if (force_redraw) redraw = true;
+		//? The tap needs a few frames to start delivering - graphs/meters are only built on
+		//? redraw frames, so an availability flip must force one or they stay uninitialized
+		if (vu.available != was_available) { was_available = vu.available; redraw = true; }
+		const bool tty = Config::getB("tty_mode");
+		const string graph_symbol = (tty ? "tty"s : Config::getS("graph_symbol_cpu"));
+		string out;
+		out.reserve(width * height);
+
+		const int inner_w = max(1, width - 2);
+		const int inner_h = max(1, height - 2);
+		const uint64_t now = time_ms();
+		const double dt = prev_ms == 0 ? 0.0 : min(1000ull, now - prev_ms) / 1000.0;
+		prev_ms = now;
+
+		if (redraw) out += box;
+
+		//? Interior blanks every frame - the band is small and the cadence fast, so no dirty tracking
+		for (int r = 0; r < inner_h; ++r)
+			out += Mv::to(y + 1 + r, x + 1) + Fx::ub + string((size_t)inner_w, ' ');
+
+		if (not vu.available) {
+			const string msg = not vu.status_msg.empty() ? vu.status_msg : "Listening for system audio…";
+			const int row = y + 1 + inner_h / 2;
+			out += Mv::to(row, x + 1 + max(0, (inner_w - (int)ulen(msg)) / 2))
+				+ Theme::c("graph_text") + uresize(msg, (size_t)inner_w) + Theme::c("main_fg");
+			redraw = false;
+			return out + Fx::reset;
+		}
+
+		//? ---- layout: instrument cluster left, LUFS trend panel middle, goniometer right ----
+		const int MW = clamp(inner_w * 2 / 5, 34, 52);
+		const int MN = MW - 4;                            //? needle track span
+		const int CLW = MW + 10;
+		const bool show_gonio = inner_w >= 150 and not tty;
+		const int GW = 26;
+		const int px0 = x + 1 + CLW + 2;
+		const int pw = inner_w - CLW - 2 - (show_gonio ? GW + 2 : 0);
+		const int gx0 = x + 1 + inner_w - GW;
+		const int gw = max(8, pw - 6);
+		const int gh = inner_h - 2;
+
+		if (redraw) {
+			lufs_graph = Draw::Graph{gw, gh, "cpu", vu.lufs_hist, graph_symbol};
+			bar_meter = Draw::Meter{MN - 8, "cpu"};
+		}
+
+		//? VU faceplate mapping: needle deflection is linear in voltage (10^(db/20)),
+		//? exactly like the real meter face; 0 VU sits at -14 dBFS (streaming alignment)
+		auto vu_pos = [](double dbfs) -> double {
+			const double v = std::pow(10.0, clamp(dbfs + 14.0, -20.0, 3.0) / 20.0);
+			return (v - 0.1) / (std::pow(10.0, 3.0 / 20.0) - 0.1);
+		};
+		const int red0 = (int)lround(vu_pos(-14.0) * (MN - 1));   //? 0 VU column
+
+		//? header: output device + rate/buffer/latency, clip counter at the cluster's right edge
+		{
+			string hdr = vu.device_name;
+			if (vu.sample_rate > 0)
+				hdr += fmt::format("  {:.1f}kHz/{} ≈{:.1f}ms", vu.sample_rate / 1000.0, vu.buffer_frames,
+					vu.buffer_frames * 1000.0 / vu.sample_rate);
+			out += Mv::to(y + 1, x + 2) + Theme::c("graph_text") + uresize(hdr, (size_t)max(1, CLW - 10));
+			const string clips = "clips " + to_string(vu.clip_count);
+			out += Mv::to(y + 1, x + 2 + CLW - (int)clips.size())
+				+ (vu.clip_count > 0 ? Theme::g("temp").at(90) : Theme::c("inactive_fg")) + clips;
+		}
+
+		//? scale ticks row (shared by both needles), red zone from 0 VU up
+		{
+			static const array<std::pair<double, string>, 8> ticks{{
+				{-20, "20"}, {-10, "10"}, {-7, "7"}, {-5, "5"}, {-3, "3"}, {-1, "1"}, {0, "0"}, {3, "+3"}}};
+			string txt(MN, ' ');
+			string hot(MN, '0');
+			for (const auto& [db, lbl] : ticks) {
+				const int c = clamp((int)lround(vu_pos(db - 14.0) * (MN - 1)) - (int)lbl.size() / 2, 0, MN - (int)lbl.size());
+				for (size_t k = 0; k < lbl.size(); k++) { txt[c + k] = lbl[k]; hot[c + k] = db >= 0 ? '1' : '0'; }
+			}
+			out += Mv::to(y + 2, x + 4);
+			string cur;
+			for (int j = 0; j < MN; j++) {
+				const string col = hot[j] == '1' ? Theme::g("temp").at(90) : Theme::c("graph_text");
+				if (col != cur) { out += col; cur = col; }
+				out += txt[j];
+			}
+		}
+
+		//? clip LED: latches bright for 2 s after the collector's clip counter advances
+		if (vu.clip_count > led_clips) { led_clips = vu.clip_count; led_ms = now; }
+		const bool led_on = led_ms != 0 and now - led_ms < 2000;
+
+		//? one analog needle: dim faceplate track, bright needle ray + foot, readout on the base row
+		auto needle = [&](int row, const string& lbl, double dbfs, bool led) {
+			const double pos = vu_pos(dbfs);
+			const int tip = clamp((int)lround(pos * (MN - 1)), 0, MN - 1);
+			const int center = MN / 2;
+			const int foot = clamp((tip + center) / 2, 1, MN - 2);
+			const string ncol = Theme::g("cpu").at((long long)clamp(pos * 100.0, 0.0, 100.0));
+			out += Mv::to(row, x + 2) + Theme::c("title") + Fx::b + ljust(lbl, 2) + Fx::ub;
+			string cur;
+			for (int j = 0; j < MN; j++) {
+				string col, gly;
+				if (j == tip) {
+					col = ncol;
+					gly = tip > center + 1 ? (tty ? "/"s : "╱"s) : tip < center - 1 ? (tty ? "\\"s : "╲"s) : (tty ? "|"s : "│"s);
+				} else {
+					col = j >= red0 ? Theme::g("temp").at(60) : Theme::c("inactive_fg");
+					gly = tty ? "-"s : "╌"s;
+				}
+				if (col != cur) { out += col; cur = col; }
+				out += gly;
+			}
+			out += " " + (led ? Theme::g("temp").at(100) + (tty ? "*"s : "●"s)
+				: Theme::c("inactive_fg") + (tty ? "o"s : "○"s));
+			out += Mv::to(row + 1, x + 4) + Theme::c("inactive_fg") + (tty ? "\\"s : "╰"s);
+			for (int j = 1; j < MN - 1; j++)
+				out += j == foot ? ncol + (tty ? "@"s : "●"s) + Theme::c("inactive_fg") : (tty ? "-"s : "─"s);
+			out += (tty ? "/"s : "╯"s);
+			out += " " + ncol + rjust(dbfs <= -59.0 ? "--"s : fmt::format("{:.1f}", dbfs), 6) + Theme::c("main_fg");
+		};
+		needle(y + 3, "L", vu.vu_l_db, led_on);
+		needle(y + 5, "R", vu.vu_r_db, led_on);
+
+		//? dBFS bars: current 100 ms block peak, with a peak-hold tick (1.5 s hold, 18 dB/s fall)
+		auto bar = [&](int row, const string& lbl, double peak_db, double& hold, uint64_t& hold_ms) {
+			if (peak_db >= hold) { hold = peak_db; hold_ms = now; }
+			else if (now - hold_ms > 1500) hold = max(peak_db, hold - 18.0 * dt);
+			const int pct = (int)clamp((peak_db + 60.0) / 60.0 * 100.0, 0.0, 100.0);
+			const int hold_pct = (int)clamp((hold + 60.0) / 60.0 * 100.0, 0.0, 100.0);
+			out += Mv::to(row, x + 2) + Theme::c("title") + Fx::b + ljust(lbl, 2) + Fx::ub + bar_meter(pct)
+				+ Theme::c("title") + rjust(peak_db <= -59.0 ? "--"s : fmt::format("{:.1f}", peak_db), 6)
+				+ Theme::c("graph_text") + " dBFS";
+			const int hcol = (int)lround(hold_pct / 100.0 * (MN - 9));
+			out += Mv::to(row, x + 4 + hcol) + Theme::c("main_fg") + (tty ? "|"s : "▏"s);
+		};
+		bar(y + 8, "L", vu.peak_l_db, hold_l, hold_ms_l);
+		bar(y + 9, "R", vu.peak_r_db, hold_r, hold_ms_r);
+
+		//? correlation rail: -1..+1 with center detent; goes hot toward mono-incompatibility
+		{
+			const int RW = MN - 8;
+			const int marker = clamp((int)lround((clamp(vu.corr, -1.0, 1.0) + 1.0) / 2.0 * (RW - 1)), 0, RW - 1);
+			const string ccol = vu.corr < 0.0 ? Theme::g("temp").at(100)
+				: vu.corr < 0.3 ? Theme::g("temp").at(60) : Theme::g("available").at(100);
+			out += Mv::to(y + 11, x + 2) + Theme::c("graph_text") + "corr -1 " + Theme::c("inactive_fg");
+			for (int j = 0; j < RW; j++)
+				out += j == marker ? ccol + (tty ? "@"s : "●"s) + Theme::c("inactive_fg")
+					: j == RW / 2 ? (tty ? "+"s : "┼"s) : (tty ? "-"s : "─"s);
+			out += Theme::c("graph_text") + " +1 " + ccol + fmt::format("{:+.2f}", clamp(vu.corr, -1.0, 1.0));
+		}
+
+		//? loudness readout: momentary is the headline, colored against the -14 LUFS target band
+		{
+			const string mcol = vu.lufs_m > -12.0 ? Theme::g("temp").at(90)
+				: vu.lufs_m >= -16.0 ? Theme::g("available").at(100) : Theme::c("graph_text");
+			auto lfmt = [](double v) { return v <= -69.0 ? "  --"s : fmt::format("{:.1f}", v); };
+			out += Mv::to(y + 12, x + 2) + Theme::c("title") + Fx::b + "M " + mcol + lfmt(vu.lufs_m) + Fx::ub
+				+ Theme::c("graph_text") + " LUFS   S " + Theme::c("main_fg") + lfmt(vu.lufs_s)
+				+ Theme::c("graph_text") + "   target -14";
+		}
+
+		//? LUFS trend panel: short-term history on a fixed -60..0 scale with the target on the axis
+		if (pw >= 14) {
+			out += Mv::to(y + 1, px0) + Theme::c("title") + Fx::b + "LUFS" + Fx::ub
+				+ Theme::c("graph_text") + " short-term trend";
+			out += Mv::to(y + 2, px0) + lufs_graph(vu.lufs_hist, redraw or data_same);
+			const int ax = px0 + gw + 1;
+			if (ax + 3 <= x + 1 + inner_w) {
+				out += Mv::to(y + 2, ax) + Theme::c("graph_text") + "0";
+				out += Mv::to(y + 2 + (int)lround(14.0 / 60.0 * (gh - 1)), ax) + Theme::c("proc_misc") + "-14";
+				out += Mv::to(y + 2 + gh - 1, ax) + Theme::c("graph_text") + "-60";
+			}
+		}
+
+		//? goniometer: mid/side scatter of raw sample pairs on a braille canvas -
+		//? a vertical line is mono, a round cloud is wide, a tilt is channel imbalance
+		if (show_gonio) {
+			out += Mv::to(y + 1, gx0) + Theme::c("graph_text") + "stereo field";
+			constexpr int GC = 24, GR = 11;
+			array<array<uint8_t, GC>, GR> cells{};
+			static constexpr uint8_t bit[4][2] = {{0x01, 0x08}, {0x02, 0x10}, {0x04, 0x20}, {0x40, 0x80}};
+			for (const auto& [l, r] : vu.gonio) {
+				if (l == 0.0f and r == 0.0f) continue;
+				const double mm = clamp((l + r) * 0.70710678 * 2.0, -1.0, 1.0);
+				const double ss = clamp((l - r) * 0.70710678 * 2.0, -1.0, 1.0);
+				const int dx = (int)lround((ss + 1.0) / 2.0 * (GC * 2 - 1));
+				const int dy = (int)lround((1.0 - mm) / 2.0 * (GR * 4 - 1));
+				cells[dy / 4][dx / 2] |= bit[dy % 4][dx % 2];
+			}
+			out += Theme::g("available").at(100);
+			for (int rr = 0; rr < GR; rr++) {
+				out += Mv::to(y + 2 + rr, gx0);
+				for (int cc = 0; cc < GC; cc++) {
+					const uint8_t v = cells[rr][cc];
+					if (v == 0) { out += " "; continue; }
+					out += (char)0xE2;
+					out += (char)(0x80 | (((0x2800 + v) >> 6) & 0x3F));
+					out += (char)(0x80 | (v & 0x3F));
+				}
+			}
+		}
+
+		redraw = false;
+		return out + Fx::reset + Theme::c("main_fg");
+	}
+#endif
+}
+
 namespace Mem {
 	int width_p = 45, height_p = 36;
 	int min_width = 36, min_height = 10;
@@ -3106,12 +3332,19 @@ namespace Draw {
 		Docker::total_height = Docker::shown
 			? clamp(Docker::min_height + 3, Docker::min_height, max(Docker::min_height, Term::height - Cpu::min_height - 1))
 			: 0;
+
+		Vu::box.clear();
+		Vu::shown = boxes.contains("vu");
+		//? Fixed-height audio meter band, third in the vertical band stack.
+		Vu::total_height = Vu::shown
+			? clamp(Vu::min_height + 3, Vu::min_height, max(Vu::min_height, Term::height - Cpu::min_height - 1))
+			: 0;
 	#endif
 		//? Combined height of the Apple-Silicon vertical bands (SoC + Docker) that sit below the
 		//? cpu/gpu region; mem/net/proc subtract this and offset their y by it.
 		const int bands_height = Soc::total_height
 	#ifdef __APPLE__
-			+ Docker::total_height
+			+ Docker::total_height + Vu::total_height
 	#endif
 			;
 	#endif
@@ -3272,6 +3505,18 @@ namespace Draw {
 			y = 1 + Gpu::total_height + Soc::total_height + (not cpu_bottom) * Cpu::shown * Cpu::height;
 			b_x = x; b_y = y; b_width = width; b_height = height;
 			box = createBox(x, y, width, height, Theme::c("proc_box"), true, "docker", "", 0);
+		}
+
+		//* Calculate and draw vu box outline (audio meter band).
+		//* Stacks below the SoC and Docker bands; mem/net/proc absorb it via bands_height.
+		if (Vu::shown) {
+			using namespace Vu;
+			width = Term::width;
+			height = total_height;
+			x = 1;
+			y = 1 + Gpu::total_height + Soc::total_height + Docker::total_height + (not cpu_bottom) * Cpu::shown * Cpu::height;
+			b_x = x; b_y = y; b_width = width; b_height = height;
+			box = createBox(x, y, width, height, Theme::c("net_box"), true, "audio", "", 0);
 		}
 	#endif
 	#endif

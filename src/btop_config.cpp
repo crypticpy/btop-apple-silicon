@@ -98,6 +98,8 @@ namespace Config {
 
 		{"update_ms", 			"#* Update time in milliseconds, recommended 2000 ms or above for better sample times for graphs."},
 
+		{"vu_update_ms", 		"#* Update time in milliseconds while the vu (audio meter) box is shown; needles are dead above ~250 ms."},
+
 		{"proc_sorting",		"#* Processes sorting, \"pid\" \"program\" \"arguments\" \"threads\" \"user\" \"memory\" \"cpu lazy\" \"cpu direct\",\n"
 								"#* \"cpu lazy\" sorts top process over time (easier to follow), \"cpu direct\" updates top process directly."},
 
@@ -252,7 +254,7 @@ namespace Config {
 		{"color_theme", "dusklight"},
 		{"shown_boxes", "cpu gpu0 mem net"},
 		{"graph_symbol", "braille"},
-		{"presets", "Docker@cpu:0:default,docker:0:default,mem:0:default,net:0:default Coding@cpu:0:default,mem:0:default,proc:0:default Research@cpu:0:default,gpu0:0:default,soc:0:default,net:0:default Media@cpu:0:default,gpu0:0:default,soc:0:default,mem:0:default Storage@cpu:0:default,mem:0:default"},
+		{"presets", "Docker@cpu:0:default,docker:0:default,mem:0:default,net:0:default Coding@cpu:0:default,mem:0:default,proc:0:default Research@cpu:0:default,gpu0:0:default,soc:0:default,net:0:default Media@cpu:0:default,gpu0:0:default,soc:0:default,mem:0:default Storage@cpu:0:default,mem:0:default Audio@cpu:0:default,vu:0:default,soc:0:default Studio@cpu:0:default,soc:0:default,mem:0:default,proc:0:default"},
 		{"graph_symbol_cpu", "default"},
 		{"graph_symbol_gpu", "default"},
 		{"graph_symbol_mem", "default"},
@@ -362,6 +364,7 @@ namespace Config {
 
 	std::unordered_map<std::string_view, int> ints = {
 		{"update_ms", 2000},
+		{"vu_update_ms", 200},
 		{"net_download", 100},
 		{"net_upload", 100},
 		{"detailed_pid", 0},
@@ -484,7 +487,7 @@ namespace Config {
 					validError = "Malformatted preset in config value presets!";
 					return false;
 				}
-				if (not is_in(vals.at(0), "cpu", "mem", "net", "proc", "gpu0", "gpu1", "gpu2", "gpu3", "gpu4", "gpu5", "soc", "docker")) {
+				if (not is_in(vals.at(0), "cpu", "mem", "net", "proc", "gpu0", "gpu1", "gpu2", "gpu3", "gpu4", "gpu5", "soc", "docker", "vu")) {
 					validError = "Invalid box name in config value presets!";
 					return false;
 				}
@@ -575,6 +578,9 @@ namespace Config {
 
 		else if (name == "update_ms" and i_value > ONE_DAY_MILLIS)
 			validError = fmt::format("Config value update_ms set too high (>{}).", ONE_DAY_MILLIS);
+
+		else if (name == "vu_update_ms" and (i_value < 50 or i_value > 10000))
+			validError = "Config value vu_update_ms out of range (50-10000).";
 
 		else
 			return true;

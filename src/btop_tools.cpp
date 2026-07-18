@@ -130,6 +130,7 @@ namespace Term {
 	#endif
 	#ifdef __APPLE__
 		bool docker = boxes.find("docker") != string::npos;
+		bool vu = boxes.find("vu") != string::npos;
 	#endif
         int width = 0;
 		if (mem) width = Mem::min_width;
@@ -142,6 +143,7 @@ namespace Term {
 	#endif
 	#ifdef __APPLE__
 		if (docker and width < Docker::min_width) width = Docker::min_width;
+		if (vu and width < Vu::min_width) width = Vu::min_width;
 	#endif
 
 		int height = (cpu ? Cpu::min_height : 0);
@@ -154,6 +156,7 @@ namespace Term {
 	#endif
 	#ifdef __APPLE__
 		if (docker) height += Docker::min_height + 3;
+		if (vu) height += Vu::min_height + 3;
 	#endif
 
 		return { width, height };
