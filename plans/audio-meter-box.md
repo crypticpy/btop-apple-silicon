@@ -160,3 +160,16 @@ re-prompt loop. Sandboxed shells will likely be denied — verify on a real term
 Decisions taken (were open questions): 0 VU / target band = −14 (streaming; −23 later
 via config if wanted), headline = momentary with short-term beside it, goniometer drops
 first at compact widths, clip counter shows session total.
+
+## Status (2026-07-18) — shipped on branch audio-vu
+
+All five build-order steps done. Probe validated the chain (tap-only aggregate; the
+sub-device variant leaked the interface's live mic/line input — never include one).
+DSP anchors pass (997 Hz 0 dBFS one-channel = −3.01 LKFS ± 0.15 at 48k and 44.1k);
+10/10 gtests green. Capture-verified: corr +1.00 on in-phase tone, −1.00 on inverted,
+goniometer collapses to a vertical line on mono, Audio and Studio presets both apply
+via `p` cycling at 230×48 and 120×44. One fix beyond plan: an availability flip
+(tap starts delivering after an unavailable frame) must force `redraw`, else the
+graph/meter objects stay default-constructed and `graph_symbols.at("_up")` throws.
+Levels are post-system-volume (documented probe finding). Color pass still needs a
+real-terminal eyeball.
