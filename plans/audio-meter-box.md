@@ -87,19 +87,76 @@ plus three cheap collector additions surfaced in existing frames:
 - **Proc box**: seed `proc_filter` suggestion in docs (coreaudiod, AUHostingService,
   Logic/Live/Resolve) rather than code.
 
-## Build order (separate session)
+## Engineering (verified against source, 2026-07-18)
 
-1. **Probe** (go/no-go): throwaway CLI — create tap on default output, read 5 s, print
-   RMS/peak/corr; validates API + TCC flow + CPU cost. Also probe the zero-permission
-   HAL properties (rate/buffer) which need no prompt.
-2. **Collector**: `src/osx/audio_tap.cpp`, `Audio::collect` → `audio_info` (vu_l/r,
-   peak_l/r, clip counters, lufs_m/s/i deque, corr, gonio sample ring, device/rate/buffer).
-   Tap torn down when the box is hidden — zero cost otherwise.
-3. **Box**: `vu` namespace via the four-place checklist (config validation, get_min_size,
-   calcSizes band, dispatch) + `Audio`/`Studio` presets with graph_symbol keys.
-4. **Verify**: pyte + raw-ANSI with `afplay` test tones (sine = corr +1, needle at known
-   dBFS; phase-inverted stereo file = corr −1) — deterministic captures.
+**Capture chain** (the tap alone yields no audio — it must live inside an aggregate):
+1. `CATapDescription` via **objc runtime from C++** (`initStereoGlobalTapButExcludeProcesses:`
+   with an empty NSArray, `setPrivate:YES`) — the Makefile has no `.mm` support; the repo
+   pattern is `apple_silicon_gpu.cpp`'s `objc_msgSend` thermalState reader.
+2. `AudioHardwareCreateProcessTap(desc) → tapID`; read `kAudioTapPropertyUID` off it.
+3. `AudioHardwareCreateAggregateDevice` with a CFDictionary: private + auto-start-tap,
+   sub-device list = default output device UID, `kAudioAggregateDeviceTapListKey` =
+   `[{kAudioSubTapUIDKey: tapUID, drift comp: 1}]`.
+4. `AudioDeviceCreateIOProcID` (plain C fn ptr, not the block variant) + `AudioDeviceStart`;
+   tap audio arrives as the aggregate's *input* buffers (Float32 stereo at device rate).
+5. Teardown in reverse (`AudioHardwareDestroyAggregateDevice` / `DestroyProcessTap`) when
+   the box is hidden and in `clean_quit`. Device-change handling: `collect()` polls the
+   default output device ID (cheap, no permission) and rebuilds the chain when it moves.
+6. Link: add `-framework CoreAudio` to the macos `ADDFLAGS` line (Makefile:125).
 
-Open questions for build time: target-band default (−14 vs −23), momentary vs short-term
-as headline, whether the goniometer earns its columns at compact widths (drop first),
-and whether clip-latch should log a session counter (`3 clips since 09:12`).
+**Threading**: DSP runs block-wise inside the IOProc (biquads + accumulators — a few
+mults/sample, RT-safe, no allocation/locks after setup). Results publish through
+`std::atomic` scalars; the goniometer ring is a plain float array + atomic index where
+torn reads are acceptable (it's a scatter cloud). `Vu::collect()` on the Runner thread
+snapshots scalars and appends the LUFS history deque. DSP state is owned exclusively by
+the IO thread.
+
+**DSP module** = header-only `src/osx/audio_dsp.hpp`, pure (no CoreAudio includes), so
+gtest can hit it: BS.1770-4 K-weight biquads (coefficients recomputed for the actual
+device rate via the published parametric formulas), 400 ms / 3 s mean-square windows,
+`-0.691 + 10·log10(Σ zᵢ)` LUFS, 300 ms RC VU integrator (0 VU = −14 dBFS default),
+uncentered Pearson correlation over 300 ms, sample peak + 4x-interp true-ish peak with
+clip latch. Unit tests with known answers: full-scale 997 Hz sine ≈ −3.7 LUFS/channel
+(±0.3), identical channels → corr +1, phase-inverted → −1, VU step response vs τ.
+
+**Box integration** (exact sites, from the soc/docker precedent):
+- `btop_shared.hpp`: `namespace Vu` under `#ifdef __APPLE__` — geometry externs,
+  `vu_info`, `collect(bool) -> vu_info&`, `draw(...)`. Box name = `vu`.
+- `btop_config.hpp:46 valid_boxes`: add `"vu"` in the `__APPLE__` block.
+- `btop_config.cpp:487` preset box-name `is_in(...)`: add `"vu"` (list is unconditional —
+  soc/docker already are). Preset limits checked: ≤4 boxes/preset, ≤9 presets — both new
+  presets fit (`Audio` = 3 boxes, `Studio` = 4; total presets 7). `apply_preset` already
+  skips absent `graph_symbol_<box>` keys, so no new key needed.
+- `btop_tools.cpp:119 get_min_size`: `vu` adds `Vu::min_height + 3` like soc/docker.
+- `btop_draw.cpp calcSizes`: third fixed band — fold `Vu::total_height` into
+  `bands_height` (line ~3112) and stack the box below docker (y = 1 + gpu + soc + docker
+  + cpu-on-top heights); mem/net/proc then absorb it automatically.
+- `btop.cpp` Runner dispatch (~line 624, next to docker): collect+draw when shown, else a
+  no-op `Vu::teardown()`. Collect never throws on tap failure — `available=false` and the
+  draw shows a "grant System Audio Recording permission" hint (docker daemon-down pattern).
+- Cadence: new int config `vu_update_ms` (default 200, range 50–2000); the two
+  `update_ms` reads in the main loop (btop.cpp:1216, 1224-26) become
+  `min(update_ms, vu shown ? vu_update_ms : ∞)`. Whole-frame ticks at 200 ms only while
+  the vu box is on screen — that's the Audio preset's deal, and it's no heavier than a
+  user-set `update_ms 200`.
+- No number-key toggle (0–9 are all claimed; soc/docker set the precedent): preset-only.
+
+**TCC**: one system prompt ("record system audio"), attributed to the terminal app.
+Tap creation before grant returns an OSStatus error → box shows the hint; no crash, no
+re-prompt loop. Sandboxed shells will likely be denied — verify on a real terminal.
+
+## Build order
+
+1. **Probe** (go/no-go): throwaway CLI exercising the full chain above for 5 s against an
+   `afplay` test tone — prints device/rate/format, RMS/peak/corr, and every OSStatus.
+   Validates API, TCC flow, and CPU cost before any box code. Also reads the
+   zero-permission HAL props (device name, rate, buffer frames) for the Studio preset.
+2. **DSP header + tests**: `audio_dsp.hpp` + gtest cases (pure math, no hardware).
+3. **Collector**: `src/osx/audio_tap.cpp` implementing the chain + `Vu::collect`.
+4. **Box**: draw code + the integration sites above + `Audio`/`Studio` presets.
+5. **Verify**: pyte + raw-ANSI captures with `afplay` sine (corr +1, needle at known
+   dBFS) and a phase-inverted stereo file (corr −1) — deterministic.
+
+Decisions taken (were open questions): 0 VU / target band = −14 (streaming; −23 later
+via config if wanted), headline = momentary with short-term beside it, goniometer drops
+first at compact widths, clip counter shows session total.
