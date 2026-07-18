@@ -1053,7 +1053,7 @@ namespace Cpu {
 							+ Theme::c("main_fg") + Fx::b + "SoC " + Fx::ub
 							+ Theme::g("cached").at(clamp((long long)round(Cpu::soc_power_watts), 0ll, 100ll)) + soc_w + Theme::c("main_fg") + "W"
 							+ "  " + Theme::c("main_fg") + Fx::b + "ANE " + Fx::ub
-							+ (ane_active ? Theme::g("cached").at(100) : Theme::c("inactive_fg")) + ane_w + Theme::c("main_fg") + "W";
+							+ (ane_active ? Theme::g("cached").at(100) : Theme::c("graph_text")) + ane_w + Theme::c("main_fg") + "W";
 						used += seg;
 					}
 				}
@@ -1088,7 +1088,7 @@ namespace Cpu {
 								: clamp((long long)round(Cpu::wall_power_watts), 0ll, 100ll);
 							strip += sep + Theme::c("main_fg") + Fx::b + "Wall " + Fx::ub
 								+ Theme::g("temp").at(wall_pct) + wall_w + Theme::c("main_fg") + "W"
-								+ (cap.empty() ? ""s : Theme::c("inactive_fg") + cap + Theme::c("main_fg"));
+								+ (cap.empty() ? ""s : Theme::c("graph_text") + cap + Theme::c("main_fg"));
 							used += seg;
 						}
 					}
@@ -1259,7 +1259,7 @@ namespace Gpu {
 				+ string(max(0, hdr_w + 2 - (int)hero.size() - 1), ' ');
 			out += Mv::to(ry, x + 1 + hdr_w + 2) + apple_spark_vec[index](util_hist, data_same or redraw[index]);
 			if (gpu.supported_functions.gpu_clock)
-				out += Mv::to(ry, x + 1 + val_col_end - 8) + Theme::c("inactive_fg")
+				out += Mv::to(ry, x + 1 + val_col_end - 8) + Theme::c("graph_text")
 					+ rjust(to_string(gpu.gpu_clock_speed) + " MHz", 8) + Theme::c("main_fg");
 			ry++;
 		}
@@ -1269,7 +1269,7 @@ namespace Gpu {
 			if (ry > bottom) return;
 			out += Mv::to(ry, x + 1) + Theme::c("main_fg") + Fx::b + label + Fx::ub + " "
 				+ m(pct) + " " + Theme::c("title") + rjust(val, 5) + Theme::c("main_fg") + unit;
-			if (not suffix.empty()) out += Theme::c("inactive_fg") + suffix + Theme::c("main_fg");
+			if (not suffix.empty()) out += Theme::c("graph_text") + suffix + Theme::c("main_fg");
 			ry++;
 		};
 
@@ -1295,7 +1295,7 @@ namespace Gpu {
 		//? rows under the four instruments - spend them on pwr% history (thermal/battery context).
 		if (gpu.supported_functions.pwr_usage and pwr_graph_h > 0 and ry <= bottom - pwr_graph_h) {
 			const int gy = bottom - pwr_graph_h + 1;
-			out += Mv::to(gy - 1, x + 1) + Theme::c("inactive_fg") + "Power history" + Theme::c("main_fg");
+			out += Mv::to(gy - 1, x + 1) + Theme::c("graph_text") + "Power history" + Theme::c("main_fg");
 			for (int gr = 0; gr < pwr_graph_h; ++gr)
 				out += Mv::to(gy + gr, x + 1) + Theme::c("inactive_fg") + graph_bg * pwr_graph_w;
 			bool has_pwr = false;
@@ -1321,7 +1321,7 @@ namespace Gpu {
 			const string peak = "peak " + to_string(window_peak) + "%";
 			out += Mv::to(y + 1, trend_panel_x) + Theme::c("title") + Fx::b
 				+ uresize(name, (size_t)max(1, trend_panel_w - (int)peak.size() - 2)) + Fx::ub
-				+ Theme::c("inactive_fg") + "  " + peak;
+				+ Theme::c("graph_text") + "  " + peak;
 			for (int gr = 0; gr < trend_panel_h; ++gr)
 				out += Mv::to(y + 2 + gr, trend_panel_x) + Theme::c("inactive_fg") + graph_bg * trend_panel_w;
 			bool has_util = false;
@@ -1632,7 +1632,7 @@ namespace Soc {
 				+ string(max(0, hdr_w + 2 - (int)soc_lbl.size()), ' ');
 			out += Mv::to(ry, x + 1 + hdr_w + 2) + trend_graph(soc.soc_power, data_same or redraw);
 			const int peak_vis = (int)peak_lbl.size() - (tty ? 0 : 2);  // "↑" is 3 bytes / 1 column
-			out += Mv::to(ry, x + 1 + val_col_end - peak_vis) + Theme::c("inactive_fg") + peak_lbl + Theme::c("main_fg");
+			out += Mv::to(ry, x + 1 + val_col_end - peak_vis) + Theme::c("graph_text") + peak_lbl + Theme::c("main_fg");
 			ry++;
 		}
 
@@ -1645,7 +1645,7 @@ namespace Soc {
 			const string peak = "peak " + wfmt(graph_max / 10.0) + "W";
 			out += Mv::to(y + 1, trend_panel_x) + Theme::c("title") + Fx::b + "SoC trend" + Fx::ub;
 			if ((int)ulen(peak) + 11 < trend_panel_w)
-				out += Theme::c("inactive_fg") + "  " + peak;
+				out += Theme::c("graph_text") + "  " + peak;
 			for (int gr = 0; gr < trend_panel_h; ++gr)
 				out += Mv::to(y + 2 + gr, trend_panel_x) + Theme::c("inactive_fg") + graph_bg * trend_panel_w;
 			bool has_trend = false;
@@ -1669,11 +1669,11 @@ namespace Soc {
 					if (trend_panel_w >= 56) used_str += " / " + floating_humanizer(total);
 					out += Mv::to(sr++, trend_panel_x) + Theme::c("main_fg") + Fx::b + "Mem  " + Fx::ub + " "
 						+ panel_mem_meter(used_pct) + " " + Theme::c("title") + rjust(to_string(used_pct), 3) + Theme::c("main_fg") + "%  "
-						+ Theme::c("inactive_fg") + used_str + Theme::c("main_fg");
+						+ Theme::c("graph_text") + used_str + Theme::c("main_fg");
 					out += Mv::to(sr++, trend_panel_x) + Theme::c("main_fg") + Fx::b + "Press" + Fx::ub + " "
 						+ panel_press_meter(Cpu::mem_pressure_pct) + " " + Theme::c("title") + rjust(to_string(Cpu::mem_pressure_pct), 3) + Theme::c("main_fg") + "%";
 				} else {
-					out += Mv::to(sr++, trend_panel_x) + Theme::c("inactive_fg") + uresize("Mem sampling…", (size_t)trend_panel_w) + Theme::c("main_fg");
+					out += Mv::to(sr++, trend_panel_x) + Theme::c("graph_text") + uresize("Mem sampling…", (size_t)trend_panel_w) + Theme::c("main_fg");
 					sr++;
 				}
 			}
@@ -1687,7 +1687,7 @@ namespace Soc {
 					budget += "Batt " + string(chg ? "+" : "-") + wfmt(std::abs(Cpu::battery_power_watts)) + "W";
 				}
 				if (budget.empty()) budget = "Adapter telemetry idle";
-				out += Mv::to(sr, trend_panel_x) + Theme::c("inactive_fg") + uresize(budget, (size_t)trend_panel_w);
+				out += Mv::to(sr, trend_panel_x) + Theme::c("graph_text") + uresize(budget, (size_t)trend_panel_w);
 			}
 		}
 
@@ -1713,7 +1713,7 @@ namespace Soc {
 			out += Mv::to(ry, x + 1) + Theme::c("main_fg") + Fx::b + "Wall " + Fx::ub + wall_meter(pct) + " "
 				+ Theme::c("title") + rjust(wfmt(Cpu::wall_power_watts), 5) + Theme::c("main_fg") + "W";
 			if (Cpu::adapter_max_watts > 0)
-				out += Theme::c("inactive_fg") + " / " + to_string(Cpu::adapter_max_watts) + "W" + Theme::c("main_fg");
+				out += Theme::c("graph_text") + " / " + to_string(Cpu::adapter_max_watts) + "W" + Theme::c("main_fg");
 			ry++;
 		}
 
@@ -1780,12 +1780,12 @@ namespace Docker {
 			else msg = "No running containers";
 			const int row = y + 1 + inner_h / 2;
 			const int col = x + 1 + max(0, (inner_w - (int)Tools::ulen(msg)) / 2);
-			out += Mv::to(row, col) + Theme::c("inactive_fg") + msg + Theme::c("main_fg");
+			out += Mv::to(row, col) + Theme::c("graph_text") + msg + Theme::c("main_fg");
 			//? Daemon-down: say what to do about it, not just that it happened
 			if (not dock.available and not dock.error.empty() and row + 1 <= y + inner_h) {
 				const string hint = "start Docker Desktop or check DOCKER_HOST — the panel populates on its own";
 				const int hcol = x + 1 + max(0, (inner_w - (int)Tools::ulen(hint)) / 2);
-				out += Mv::to(row + 1, hcol) + Theme::c("inactive_fg") + Tools::uresize(hint, (size_t)inner_w) + Theme::c("main_fg");
+				out += Mv::to(row + 1, hcol) + Theme::c("graph_text") + Tools::uresize(hint, (size_t)inner_w) + Theme::c("main_fg");
 			}
 			redraw = false;
 			return out + Fx::reset;
@@ -1871,7 +1871,7 @@ namespace Docker {
 			//? Justify only plain text (ulen counts no ANSI escapes); colors are wrapped around it.
 			string row = gcol + gly + " " + Theme::c("main_fg") + clip(c.name, name_w - 1) + " ";
 			if (show_img)
-				row += Theme::c("inactive_fg") + clip(c.image, img_w - 1) + " ";
+				row += Theme::c("graph_text") + clip(c.image, img_w - 1) + " ";
 
 			if (c.has_stats) {
 				const long long cg = clamp((long long)llround(c.cpu_percent), 0ll, 100ll);
@@ -1899,12 +1899,12 @@ namespace Docker {
 			if (show_status) {
 				string st = status_short(c);
 				if ((int)Tools::ulen(st) > status_w) st = Tools::uresize(st, (size_t)status_w);
-				out += Mv::to(y + 2 + i, x + 1 + inner_w - status_w) + Theme::c("inactive_fg") + Tools::rjust(st, status_w) + Theme::c("main_fg");
+				out += Mv::to(y + 2 + i, x + 1 + inner_w - status_w) + Theme::c("graph_text") + Tools::rjust(st, status_w) + Theme::c("main_fg");
 			}
 		}
 		if (clipped) {
 			const int more = n - show_n;
-			out += Mv::to(y + 2 + show_n, x + 1) + Theme::c("inactive_fg") + Fx::b
+			out += Mv::to(y + 2 + show_n, x + 1) + Theme::c("graph_text") + Fx::b
 				+ "  +" + to_string(more) + " more container" + (more == 1 ? "" : "s") + Fx::ub + Theme::c("main_fg");
 		}
 
@@ -2783,6 +2783,8 @@ namespace Proc {
 				}
 			}
 
+			//? Command column accent - keeps the cmdline readable apart from the gradient-faded metrics
+			const string cmd_color = (is_selected or is_followed) ? g_color : Theme::c("proc_misc");
 			const auto san_cmd = replace_ascii_control(p.cmd);
 
 			if (not p_wide_cmd.contains(p.pid)) p_wide_cmd[p.pid] = ulen(san_cmd) != ulen(san_cmd, true);
@@ -2792,7 +2794,7 @@ namespace Proc {
 				out += Mv::to(y+2+lc, x+1)
 					+ g_color + rjust(to_string(p.pid), 8) + ' '
 					+ c_color + ljust(p.name, prog_size, true) + ' ' + end
-					+ (cmd_size > 0 ? g_color + ljust(san_cmd, cmd_size, true, p_wide_cmd[p.pid]) + Mv::to(y+2+lc, x+11+prog_size+cmd_size) + ' ' : "");
+					+ (cmd_size > 0 ? cmd_color + ljust(san_cmd, cmd_size, true, p_wide_cmd[p.pid]) + Mv::to(y+2+lc, x+11+prog_size+cmd_size) + ' ' : "");
 			}
 			//? Tree view line
 			else {
@@ -2807,7 +2809,7 @@ namespace Proc {
 				if (width_left > 7) {
 					const string_view cmd = width_left > 40 ? rtrim(san_cmd) : p.short_cmd;
 					if (not cmd.empty() and cmd != p.name) {
-						out += g_color + '(' + uresize(string{cmd}, width_left - 3, p_wide_cmd[p.pid]) + ") ";
+						out += cmd_color + '(' + uresize(string{cmd}, width_left - 3, p_wide_cmd[p.pid]) + ") ";
 						width_left -= (ulen(string{cmd}, true) + 3);
 					}
 				}

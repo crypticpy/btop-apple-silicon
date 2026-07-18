@@ -83,3 +83,11 @@ temp gradient on the Temp row; trend-panel graph color vs the SoC box.
 Install note: compiled preset defaults only seed fresh configs — the live
 `~/.config/btop/btop.conf` presets line needs the Coding entry migrated by hand (drop `gpu0:0:default`)
 when installing. Docker populated-table layout remains unaudited (daemon was down all session).
+
+Post-ship refinements (user feedback rounds): U5 `7a6cc99` — proportional cluster/panel split
+past ~160 cols, inline peak readouts, gpu power-history strip. U6 — readability: fork-added
+secondary text moved inactive_fg→graph_text (peak/MHz/suffixes/Headroom/docker image+status/
+CPU-box ANE+wall caps), proc command column on proc_misc accent; dusklight retuned
+(inactive_fg #2D5A85, graph_text #8FB6CC, proc_misc yellow #E0C464, gradient ends on
+free/cached/available/used meters). Theme file must be re-installed to
+share/btop/themes/ alongside the binary.
