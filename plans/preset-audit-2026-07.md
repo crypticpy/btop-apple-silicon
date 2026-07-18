@@ -91,3 +91,9 @@ CPU-box ANE+wall caps), proc command column on proc_misc accent; dusklight retun
 (inactive_fg #2D5A85, graph_text #8FB6CC, proc_misc yellow #E0C464, gradient ends on
 free/cached/available/used meters). Theme file must be re-installed to
 share/btop/themes/ alongside the binary.
+
+U7 `4e29dff` — Apple unified-memory composition layout (segmented used/cached/free bar +
+Pressure hero w/ history + SoC-idiom metric rows that scale with box height; stock path
+kept for Linux/narrow) + Storage preset (cpu + full-height mem/disks) added to compiled
+defaults AND the live config presets line. Audio meter box scoped in
+plans/audio-meter-box.md (Core Audio process tap, probe-first; not yet implemented).
