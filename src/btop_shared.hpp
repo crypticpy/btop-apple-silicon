@@ -262,6 +262,43 @@ namespace Docker {
 #endif
 }
 
+//? Apple system-audio meter box (`vu`). Captures the system output mixdown via a Core Audio
+//? process tap in a tap-only private aggregate device (macOS 14.4+, no sudo, one TCC prompt)
+//? and reduces it to loudness/VU/correlation inside the IO callback; collect() only snapshots
+//? published atomics. The tap chain is torn down whenever the box is hidden.
+namespace Vu {
+#ifdef __APPLE__
+	extern string box;
+	extern int x, y, width, height, min_width, min_height, total_height;
+	extern int b_x, b_y, b_width, b_height;
+	extern bool shown, redraw;
+
+	struct vu_info {
+		bool available = false;           // tap chain running and delivering audio
+		string status_msg;                // user-facing hint when unavailable
+		string device_name;               // current default output device
+		double sample_rate = 0;
+		int buffer_frames = 0;
+		double vu_l_db = -60, vu_r_db = -60;      // VU-ballistics level, dBFS
+		double peak_l_db = -99, peak_r_db = -99;  // latest 100ms block peak, dBFS
+		long long clip_count = 0;
+		double corr = 0.0;                // L/R phase correlation, -1..+1
+		double lufs_m = -70, lufs_s = -70;
+		deque<long long> lufs_hist = {};  // short-term LUFS mapped 0-100 over [-60..0] for the trend graph
+		vector<std::pair<float, float>> gonio;  // decimated raw L/R pairs for the goniometer scatter
+	};
+
+	//* Snapshot the meter state (starting/rebuilding the tap chain as needed)
+	auto collect(bool no_update = false) -> vu_info&;
+
+	//* Draw the audio meter box
+	string draw(const vu_info& vu, bool force_redraw, bool data_same);
+
+	//* Stop the tap chain and release Core Audio objects; safe to call repeatedly
+	void teardown();
+#endif
+}
+
 namespace Cpu {
 	extern string box;
 	extern int x, y, width, height, min_width, min_height;
