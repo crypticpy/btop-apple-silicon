@@ -51,8 +51,8 @@ namespace Vu {
 		using std::atomic;
 		using std::string;
 
-		constexpr size_t GONIO_RING = 512;
-		constexpr int GONIO_DECIM = 8;       // keep every 8th sample pair
+		constexpr size_t GONIO_RING = 2048;
+		constexpr int GONIO_DECIM = 4;       // keep every 4th sample pair (~170 ms at 48k)
 		constexpr size_t LUFS_HIST_MAX = 512;
 
 		//? --- io-thread state (owned exclusively by the callback after start) ---
@@ -64,6 +64,7 @@ namespace Vu {
 		atomic<double> pub_lufs_m{-70}, pub_lufs_s{-70}, pub_corr{0};
 		atomic<long long> pub_clips{0};
 		atomic<uint64_t> pub_frames{0};
+		atomic<int> pub_cb_frames{0};        // frames per IO callback actually observed
 		float gonio_ring[GONIO_RING][2] = {};   // torn reads acceptable (scatter cloud)
 		atomic<uint32_t> gonio_head{0};
 
@@ -109,6 +110,7 @@ namespace Vu {
 			pub_corr.store(meter.out_corr, std::memory_order_relaxed);
 			pub_clips.store((long long)meter.clip_count, std::memory_order_relaxed);
 			pub_frames.fetch_add((uint64_t)frames, std::memory_order_relaxed);
+			pub_cb_frames.store(frames, std::memory_order_relaxed);
 			return noErr;
 		}
 
@@ -265,8 +267,14 @@ namespace Vu {
 
 		const AudioObjectID dev = chain_device != 0 ? chain_device : default_output_device();
 		current.device_name = cfstring_prop(dev, kAudioObjectPropertyName);
+		//? drop a trailing "(serial)" suffix (e.g. "Fireface UCX II (24217075)") - header space is tight
+		if (const auto par = current.device_name.rfind(" ("); par != string::npos and current.device_name.back() == ')')
+			current.device_name.resize(par);
 		current.sample_rate = device_rate(dev);
-		current.buffer_frames = device_buffer_frames(dev);
+		//? report the tap's observed callback size, not the device buffer property -
+		//? the latter is our process's CoreAudio default, not the interface's panel setting
+		const int cb = pub_cb_frames.load(std::memory_order_relaxed);
+		current.buffer_frames = cb > 0 ? cb : device_buffer_frames(dev);
 		current.available = running and pub_frames.load(std::memory_order_relaxed) > 0;
 
 		current.vu_l_db = pub_vu_l.load(std::memory_order_relaxed);

@@ -1948,6 +1948,9 @@ namespace Vu {
 	uint64_t hold_ms_l = 0, hold_ms_r = 0, led_ms = 0, prev_ms = 0;
 	long long led_clips = 0;
 	bool was_available = false;
+	//? goniometer phosphor trail (last 3 collect snapshots; older ones render dim) + autogain
+	std::deque<vector<std::pair<float, float>>> gonio_trail;
+	double gonio_pk = 0.0;
 
 	string draw(const vu_info& vu, bool force_redraw, bool data_same) {
 		if (Runner::stopping) return "";
@@ -1968,7 +1971,7 @@ namespace Vu {
 
 		if (redraw) out += box;
 
-		//? Interior blanks every frame - the band is small and the cadence fast, so no dirty tracking
+		//? Interior blanks every frame - the cadence is fast and everything moves, so no dirty tracking
 		for (int r = 0; r < inner_h; ++r)
 			out += Mv::to(y + 1 + r, x + 1) + Fx::ub + string((size_t)inner_w, ' ');
 
@@ -1985,13 +1988,23 @@ namespace Vu {
 		const int MW = clamp(inner_w * 2 / 5, 34, 52);
 		const int MN = MW - 4;                            //? needle track span
 		const int CLW = MW + 10;
-		const bool show_gonio = inner_w >= 150 and not tty;
-		const int GW = 26;
+		const int GR = inner_h - 1;                       //? gonio rows (y+2 .. y+inner_h)
+		const int GC = min({2 * GR, 56, inner_w - CLW - 2 - 20});
+		const bool show_gonio = not tty and GC >= 20;
 		const int px0 = x + 1 + CLW + 2;
-		const int pw = inner_w - CLW - 2 - (show_gonio ? GW + 2 : 0);
-		const int gx0 = x + 1 + inner_w - GW;
+		const int pw = inner_w - CLW - 2 - (show_gonio ? GC + 2 : 0);
+		const int gx0 = x + 1 + inner_w - GC;
 		const int gw = max(8, pw - 6);
 		const int gh = inner_h - 2;
+
+		//? cluster rows spread into the extra height when the band grows past its 12-row minimum
+		const int spare = max(0, inner_h - 12);
+		const int gap_hdr = spare / 3;
+		const int rem = spare - gap_hdr;
+		const int row_scale = y + 2 + gap_hdr;
+		const int row_bars = row_scale + 5 + 1 + (rem - rem / 2);
+		const int row_corr = row_bars + 2 + 1 + rem / 2;
+		const int row_lufs = row_corr + 1;
 
 		if (redraw) {
 			lufs_graph = Draw::Graph{gw, gh, "cpu", vu.lufs_hist, graph_symbol};
@@ -2006,11 +2019,11 @@ namespace Vu {
 		};
 		const int red0 = (int)lround(vu_pos(-14.0) * (MN - 1));   //? 0 VU column
 
-		//? header: output device + rate/buffer/latency, clip counter at the cluster's right edge
+		//? header: output device + rate and the tap's real callback size, clips at the right edge
 		{
 			string hdr = vu.device_name;
 			if (vu.sample_rate > 0)
-				hdr += fmt::format("  {:.1f}kHz/{} ≈{:.1f}ms", vu.sample_rate / 1000.0, vu.buffer_frames,
+				hdr += fmt::format("  {:.1f}kHz · tap {} ≈{:.1f}ms", vu.sample_rate / 1000.0, vu.buffer_frames,
 					vu.buffer_frames * 1000.0 / vu.sample_rate);
 			out += Mv::to(y + 1, x + 2) + Theme::c("graph_text") + uresize(hdr, (size_t)max(1, CLW - 10));
 			const string clips = "clips " + to_string(vu.clip_count);
@@ -2028,7 +2041,7 @@ namespace Vu {
 				const int c = clamp((int)lround(vu_pos(db - 14.0) * (MN - 1)) - (int)lbl.size() / 2, 0, MN - (int)lbl.size());
 				for (size_t k = 0; k < lbl.size(); k++) { txt[c + k] = lbl[k]; hot[c + k] = db >= 0 ? '1' : '0'; }
 			}
-			out += Mv::to(y + 2, x + 4);
+			out += Mv::to(row_scale, x + 4);
 			string cur;
 			for (int j = 0; j < MN; j++) {
 				const string col = hot[j] == '1' ? Theme::g("temp").at(90) : Theme::c("graph_text");
@@ -2070,8 +2083,8 @@ namespace Vu {
 			out += (tty ? "/"s : "╯"s);
 			out += " " + ncol + rjust(dbfs <= -59.0 ? "--"s : fmt::format("{:.1f}", dbfs), 6) + Theme::c("main_fg");
 		};
-		needle(y + 3, "L", vu.vu_l_db, led_on);
-		needle(y + 5, "R", vu.vu_r_db, led_on);
+		needle(row_scale + 1, "L", vu.vu_l_db, led_on);
+		needle(row_scale + 3, "R", vu.vu_r_db, led_on);
 
 		//? dBFS bars: current 100 ms block peak, with a peak-hold tick (1.5 s hold, 18 dB/s fall)
 		auto bar = [&](int row, const string& lbl, double peak_db, double& hold, uint64_t& hold_ms) {
@@ -2085,8 +2098,8 @@ namespace Vu {
 			const int hcol = (int)lround(hold_pct / 100.0 * (MN - 9));
 			out += Mv::to(row, x + 4 + hcol) + Theme::c("main_fg") + (tty ? "|"s : "▏"s);
 		};
-		bar(y + 8, "L", vu.peak_l_db, hold_l, hold_ms_l);
-		bar(y + 9, "R", vu.peak_r_db, hold_r, hold_ms_r);
+		bar(row_bars, "L", vu.peak_l_db, hold_l, hold_ms_l);
+		bar(row_bars + 1, "R", vu.peak_r_db, hold_r, hold_ms_r);
 
 		//? correlation rail: -1..+1 with center detent; goes hot toward mono-incompatibility
 		{
@@ -2094,7 +2107,7 @@ namespace Vu {
 			const int marker = clamp((int)lround((clamp(vu.corr, -1.0, 1.0) + 1.0) / 2.0 * (RW - 1)), 0, RW - 1);
 			const string ccol = vu.corr < 0.0 ? Theme::g("temp").at(100)
 				: vu.corr < 0.3 ? Theme::g("temp").at(60) : Theme::g("available").at(100);
-			out += Mv::to(y + 11, x + 2) + Theme::c("graph_text") + "corr -1 " + Theme::c("inactive_fg");
+			out += Mv::to(row_corr, x + 2) + Theme::c("graph_text") + "corr -1 " + Theme::c("inactive_fg");
 			for (int j = 0; j < RW; j++)
 				out += j == marker ? ccol + (tty ? "@"s : "●"s) + Theme::c("inactive_fg")
 					: j == RW / 2 ? (tty ? "+"s : "┼"s) : (tty ? "-"s : "─"s);
@@ -2106,7 +2119,7 @@ namespace Vu {
 			const string mcol = vu.lufs_m > -12.0 ? Theme::g("temp").at(90)
 				: vu.lufs_m >= -16.0 ? Theme::g("available").at(100) : Theme::c("graph_text");
 			auto lfmt = [](double v) { return v <= -69.0 ? "  --"s : fmt::format("{:.1f}", v); };
-			out += Mv::to(y + 12, x + 2) + Theme::c("title") + Fx::b + "M " + mcol + lfmt(vu.lufs_m) + Fx::ub
+			out += Mv::to(row_lufs, x + 2) + Theme::c("title") + Fx::b + "M " + mcol + lfmt(vu.lufs_m) + Fx::ub
 				+ Theme::c("graph_text") + " LUFS   S " + Theme::c("main_fg") + lfmt(vu.lufs_s)
 				+ Theme::c("graph_text") + "   target -14";
 		}
@@ -2124,27 +2137,45 @@ namespace Vu {
 			}
 		}
 
-		//? goniometer: mid/side scatter of raw sample pairs on a braille canvas -
-		//? a vertical line is mono, a round cloud is wide, a tilt is channel imbalance
+		//? goniometer: mid/side scatter of raw sample pairs on a braille canvas - a vertical
+		//? line is mono, a round cloud is wide, a tilt is channel imbalance. Autogain keeps
+		//? post-system-volume levels visible; a 3-frame trail (older = dim) adds persistence.
+		if (not data_same) {
+			gonio_trail.push_back(vu.gonio);
+			while (gonio_trail.size() > 3) gonio_trail.pop_front();
+		}
 		if (show_gonio) {
 			out += Mv::to(y + 1, gx0) + Theme::c("graph_text") + "stereo field";
-			constexpr int GC = 24, GR = 11;
-			array<array<uint8_t, GC>, GR> cells{};
+			double pk = 0.0;
+			if (not gonio_trail.empty())
+				for (const auto& [l, r] : gonio_trail.back())
+					pk = max({pk, (double)std::abs(l), (double)std::abs(r)});
+			gonio_pk = max(pk, gonio_pk * 0.85);
+			const double gain = clamp(0.85 / max(gonio_pk, 1e-4), 1.0, 30.0);
+			vector<vector<uint8_t>> cells_old((size_t)GR, vector<uint8_t>((size_t)GC, 0));
+			vector<vector<uint8_t>> cells_new((size_t)GR, vector<uint8_t>((size_t)GC, 0));
 			static constexpr uint8_t bit[4][2] = {{0x01, 0x08}, {0x02, 0x10}, {0x04, 0x20}, {0x40, 0x80}};
-			for (const auto& [l, r] : vu.gonio) {
-				if (l == 0.0f and r == 0.0f) continue;
-				const double mm = clamp((l + r) * 0.70710678 * 2.0, -1.0, 1.0);
-				const double ss = clamp((l - r) * 0.70710678 * 2.0, -1.0, 1.0);
-				const int dx = (int)lround((ss + 1.0) / 2.0 * (GC * 2 - 1));
-				const int dy = (int)lround((1.0 - mm) / 2.0 * (GR * 4 - 1));
-				cells[dy / 4][dx / 2] |= bit[dy % 4][dx % 2];
+			for (size_t layer = 0; layer < gonio_trail.size(); layer++) {
+				auto& cells = layer + 1 == gonio_trail.size() ? cells_new : cells_old;
+				for (const auto& [l, r] : gonio_trail[layer]) {
+					if (l == 0.0f and r == 0.0f) continue;
+					const double mm = clamp((l + r) * 0.70710678 * gain, -1.0, 1.0);
+					const double ss = clamp((l - r) * 0.70710678 * gain, -1.0, 1.0);
+					const int dx = (int)lround((ss + 1.0) / 2.0 * (GC * 2 - 1));
+					const int dy = (int)lround((1.0 - mm) / 2.0 * (GR * 4 - 1));
+					cells[dy / 4][dx / 2] |= bit[dy % 4][dx % 2];
+				}
 			}
-			out += Theme::g("available").at(100);
+			const string dim = Theme::c("inactive_fg");
+			const string bright = Theme::g("available").at(100);
 			for (int rr = 0; rr < GR; rr++) {
 				out += Mv::to(y + 2 + rr, gx0);
+				string cur;
 				for (int cc = 0; cc < GC; cc++) {
-					const uint8_t v = cells[rr][cc];
+					const uint8_t v = cells_old[rr][cc] | cells_new[rr][cc];
 					if (v == 0) { out += " "; continue; }
+					const string& col = cells_new[rr][cc] != 0 ? bright : dim;
+					if (col != cur) { out += col; cur = col; }
 					out += (char)0xE2;
 					out += (char)(0x80 | (((0x2800 + v) >> 6) & 0x3F));
 					out += (char)(0x80 | (v & 0x3F));
@@ -3335,10 +3366,21 @@ namespace Draw {
 
 		Vu::box.clear();
 		Vu::shown = boxes.contains("vu");
-		//? Fixed-height audio meter band, third in the vertical band stack.
-		Vu::total_height = Vu::shown
-			? clamp(Vu::min_height + 3, Vu::min_height, max(Vu::min_height, Term::height - Cpu::min_height - 1))
-			: 0;
+		//? Audio meter band, third in the vertical band stack. With cpu shown it stays a fixed
+		//? strip like soc/docker; without cpu (the Audio preset) it expands into the leftover
+		//? height so the meters dominate, reserving ~30% of the terminal for mem/net/proc.
+		Vu::total_height = 0;
+		if (Vu::shown) {
+			Vu::total_height = clamp(Vu::min_height + 3, Vu::min_height, max(Vu::min_height, Term::height - Cpu::min_height - 1));
+			if (not boxes.contains("cpu")) {
+				const int main_min = (boxes.contains("mem") ? Mem::min_height : 0)
+					+ (boxes.contains("net") ? Net::min_height : 0)
+					+ (boxes.contains("proc") ? Proc::min_height : 0);
+				const int reserved = main_min > 0 ? max(main_min, Term::height * 30 / 100) : 0;
+				Vu::total_height = max(Vu::total_height,
+					Term::height - Gpu::total_height - Soc::total_height - Docker::total_height - reserved);
+			}
+		}
 	#endif
 		//? Combined height of the Apple-Silicon vertical bands (SoC + Docker) that sit below the
 		//? cpu/gpu region; mem/net/proc subtract this and offset their y by it.

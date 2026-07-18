@@ -254,7 +254,7 @@ namespace Config {
 		{"color_theme", "dusklight"},
 		{"shown_boxes", "cpu gpu0 mem net"},
 		{"graph_symbol", "braille"},
-		{"presets", "Docker@cpu:0:default,docker:0:default,mem:0:default,net:0:default Coding@cpu:0:default,mem:0:default,proc:0:default Research@cpu:0:default,gpu0:0:default,soc:0:default,net:0:default Media@cpu:0:default,gpu0:0:default,soc:0:default,mem:0:default Storage@cpu:0:default,mem:0:default Audio@cpu:0:default,vu:0:default,soc:0:default Studio@cpu:0:default,soc:0:default,mem:0:default,proc:0:default"},
+		{"presets", "Docker@cpu:0:default,docker:0:default,mem:0:default,net:0:default Coding@cpu:0:default,mem:0:default,proc:0:default Research@cpu:0:default,gpu0:0:default,soc:0:default,net:0:default Media@cpu:0:default,gpu0:0:default,soc:0:default,mem:0:default Storage@cpu:0:default,mem:0:default Audio@vu:0:default,soc:0:default,mem:0:default Studio@cpu:0:default,soc:0:default,mem:0:default,proc:0:default"},
 		{"graph_symbol_cpu", "default"},
 		{"graph_symbol_gpu", "default"},
 		{"graph_symbol_mem", "default"},
