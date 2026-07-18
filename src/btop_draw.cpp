@@ -923,10 +923,16 @@ namespace Cpu {
 			//? value columns line up across the P and E rows instead of stair-stepping by core-count delta.
 			int max_count = 0;
 			for (const auto& mc_cl : Cpu::core_clusters) max_count = max(max_count, (int)mc_cl.count);
+			//? Each core gets a 1-3 char cell (2 glyphs + gap when room allows) so individual cores are
+			//? countable at a glance; with a 3-wide cell a per-core %% row fits under the strip, paid for
+			//? by shaving one row off the cluster history graph.
+			const int val_w_est = 6 + (show_temps ? 7 : 0);
+			const int cellw = clamp((b_width - 2 - val_w_est - lblw - 1) / max(1, max_count), 1, 3);
+			const bool core_pct_row = cellw >= 3 and band_h >= 3;
 			if (redraw or (int)cluster_graphs.size() != ncl) {
 				cluster_graphs.clear();
 				for (int c = 0; c < ncl; c++)
-					cluster_graphs.emplace_back(gw, max(1, band_h - 1), "cpu",
+					cluster_graphs.emplace_back(gw, max(1, band_h - 1 - (int)core_pct_row), "cpu",
 						cmp_less(c, cpu.cluster_percent.size()) ? cpu.cluster_percent.at(c) : empty_dq,
 						graph_symbol, false, true);
 			}
@@ -942,9 +948,11 @@ namespace Cpu {
 				for (long k = cl.first; k < cl.first + cl.count and k < Shared::coreCount; k++) {
 					const auto& cdq = safeVal(cpu.core_percent, k);
 					const long long ld = cdq.empty() ? 0ll : clamp(cdq.back(), 0ll, 100ll);
-					if (col < b_width - 1) {
-						out += Theme::g("cpu").at(ld) + (tty_mode ? string(1, "0123456789"[min(9ll, ld / 10)]) : string(ramp[(int)clamp(ld * 7 / 100, 0ll, 7ll)]));
-						col++;
+					if (col + cellw <= b_width - 1) {
+						const string gly = (tty_mode ? string(1, "0123456789"[min(9ll, ld / 10)]) : string(ramp[(int)clamp(ld * 7 / 100, 0ll, 7ll)]));
+						const int reps = (tty_mode or cellw == 1) ? 1 : 2;
+						out += Theme::g("cpu").at(ld) + gly * reps + string(cellw - reps, ' ');
+						col += cellw;
 					}
 					if (show_temps) {
 						const auto& tdq = safeVal(cpu.temp, k + 1);
@@ -957,7 +965,7 @@ namespace Cpu {
 				//? floating just after the per-core blocks with dead space to the right of the band.
 				const int val_w = 6 + (show_temps and maxtemp > 0 ? 7 : 0);
 				if (b_width - 2 - val_w > col) { col = b_width - 2 - val_w; out += Mv::to(by0, b_x + 1 + col); }
-				else while (col < lblw + 1 + max_count and col < b_width - 1) { out += " "; col++; }
+				else while (col < lblw + 1 + max_count * cellw and col < b_width - 1) { out += " "; col++; }
 				if (col + 6 <= b_width) {
 					out += "  " + Fx::b + Theme::g("cpu").at(avg) + rjust(to_string(avg), 3) + Theme::c("main_fg") + "%" + Fx::ub;
 					col += 6;
@@ -967,8 +975,21 @@ namespace Cpu {
 					out += "  " + Theme::g("temp").at(clamp(maxtemp * 100 / max(1ll, (long long)cpu.temp_max), 0ll, 100ll))
 						+ rjust(to_string(temp), 3) + Theme::c("main_fg") + unit;
 				}
-				if (band_h >= 2 and by0 + band_h - 1 <= bottom_row and cmp_less(c, (int)cluster_graphs.size())) {
-					out += Mv::to(by0 + 1, b_x + 1) + Theme::c("inactive_fg") + graph_bg * gw + Mv::l(gw)
+				//? Per-core current-load %% row, aligned cell-under-cell with the strip above
+				if (core_pct_row and by0 + 1 <= bottom_row) {
+					int ncol = lblw + 1;
+					out += Mv::to(by0 + 1, b_x + 1 + ncol);
+					for (long k = cl.first; k < cl.first + cl.count and k < Shared::coreCount; k++) {
+						if (ncol + cellw > b_width - 1) break;
+						const auto& cdq = safeVal(cpu.core_percent, k);
+						const long long ld = cdq.empty() ? 0ll : clamp(cdq.back(), 0ll, 99ll);
+						out += Theme::g("cpu").at(ld) + rjust(to_string(ld), 2) + string(cellw - 2, ' ');
+						ncol += cellw;
+					}
+					out += Theme::c("main_fg");
+				}
+				if (band_h >= 2 + (int)core_pct_row and by0 + band_h - 1 <= bottom_row and cmp_less(c, (int)cluster_graphs.size())) {
+					out += Mv::to(by0 + 1 + (int)core_pct_row, b_x + 1) + Theme::c("inactive_fg") + graph_bg * gw + Mv::l(gw)
 						+ cluster_graphs.at(c)(cmp_less(c, cpu.cluster_percent.size()) ? cpu.cluster_percent.at(c) : empty_dq, data_same or redraw);
 				}
 			}
@@ -1561,14 +1582,11 @@ namespace Soc {
 		const string up = tty ? "^" : "↑";
 		auto wfmt = [](double w) { return fmt::format("{:.{}f}", w, (w < 100.0 ? 1 : 0)); };
 
-		//? All four component bars share ONE full-scale (grow fast, decay slow) so bar *length* is comparable
-		//? across components: a busy CPU reads long and a quiet ANE reads short, matching the watt readout
-		//? beside each bar. (Per-component scaling made a maxed 24W CPU and a maxed 3W DRAM look identical.)
-		{
-			const double cur = max({Cpu::cpu_power_watts, Cpu::gpu_power_watts, Cpu::ane_power_watts, Cpu::dram_power_watts, 0.0});
-			peak_shared = max({peak_shared, cur, 10.0});
-			if (peak_shared > 10.0 and cur < peak_shared * 0.4) peak_shared = max(10.0, peak_shared * 0.95);  // slow decay
-		}
+		//? All four component bars share ONE fixed full-scale so bar *length* means real headroom: the
+		//? old observed-peak scale pegged whichever component was at its own recent max (a 25W CPU read
+		//? as 100% while the package can pull far more). 60W matches the Max-die per-component budget
+		//? used for the GPU box's power cap; bars still compare across components at a glance.
+		peak_shared = 60.0;
 		auto comp_pct = [&](double w) { return (int)clamp((long long)llround(w * 100.0 / peak_shared), 0ll, 100ll); };
 
 		//? Auto-scale the total-power sparkline to the observed peak (floor 10W) with hysteresis, a la the Net box.
@@ -2070,7 +2088,7 @@ namespace Mem {
 			const long long v_used = safeVal(mem.stats, "used"s), v_cached = safeVal(mem.stats, "cached"s),
 				v_free = safeVal(mem.stats, "free"s);
 			const int rows_avail = height - 3;
-			const int rem = rows_avail - 3;
+			const int rem = rows_avail - 4;  //? bar + spacer + legend + pressure title
 			int metric_h = clamp((rem - 2) / 4, 1, 3);
 			int n_metrics = 4;
 			int press_h = rem - n_metrics * metric_h;
@@ -2104,6 +2122,7 @@ namespace Mem {
 			const int wf = max(0, W - wu - wc);
 			out += Mv::to(r++, x + 2) + Theme::g("used").at(100) + "█"s * wu
 				+ Theme::g("cached").at(100) + "▒"s * wc + Theme::c("inactive_fg") + "░"s * wf + Theme::c("main_fg");
+			r++;  //? spacer: keep the legend glyphs clear of the bar above
 
 			//? Legend, padded to W so shrinking values leave no stale glyphs
 			{
