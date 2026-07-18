@@ -1928,6 +1928,12 @@ namespace Mem {
 	std::unordered_map<string, Draw::Meter> disk_meters_used;
 	std::unordered_map<string, Draw::Meter> disk_meters_free;
 	std::unordered_map<string, Draw::Graph> io_graphs;
+#ifdef __APPLE__
+	//? Apple unified-memory column elements (composition-bar layout)
+	Draw::Graph am_press_graph;
+	std::unordered_map<string, Draw::Graph> am_spark_graphs;
+	std::unordered_map<string, Draw::Meter> am_meters;
+#endif
 
 	string draw(const mem_info& mem, bool force_redraw, bool data_same) {
 		if (Runner::stopping) return "";
@@ -2053,6 +2059,92 @@ namespace Mem {
 		bool big_mem = mem_width > 21;
 
 		out += Mv::to(y + 1, x + 2) + Theme::c("title") + Fx::b + "Total:" + rjust(floating_humanizer(totalMem), mem_width - 9) + Fx::ub + Theme::c("main_fg");
+#ifdef __APPLE__
+		//? Apple unified-memory layout: Used/Available/Cached/Free are all views of one pool, so a
+		//? single composition bar shows where the RAM is, Pressure gets the history graph (the one
+		//? trend that predicts trouble), and per-metric meter rows scale with whatever height the
+		//? active preset gave the box - tall presets add per-metric trend rows, short ones shed
+		//? the redundant tail (Cached/Free stay visible in the bar).
+		if (not safeVal(mem.percent, "pressure"s).empty() and mem_width >= 34) {
+			const int W = max(8, mem_width - 3);
+			const long long v_used = safeVal(mem.stats, "used"s), v_cached = safeVal(mem.stats, "cached"s),
+				v_free = safeVal(mem.stats, "free"s);
+			const int rows_avail = height - 3;
+			const int rem = rows_avail - 3;
+			int metric_h = clamp((rem - 2) / 4, 1, 3);
+			int n_metrics = 4;
+			int press_h = rem - n_metrics * metric_h;
+			if (press_h < 1) { metric_h = 1; n_metrics = clamp(rem - 1, 0, 4); press_h = rem - n_metrics; }
+			press_h = clamp(press_h, 1, 8);
+			const int gap = max(0, rem - press_h - n_metrics * metric_h);
+			const int meter_w = clamp(W - 25, 8, 80);
+			const std::array<std::pair<string, string>, 4> metrics {{
+				{"used"s, "Used"s}, {"available"s, "Available"s}, {"cached"s, "Cached"s}, {"free"s, "Free"s}}};
+
+			if (redraw) {
+				am_meters.clear(); am_spark_graphs.clear();
+				for (const auto& [name, ignored] : metrics) {
+					//? (#11) "available" keeps the neutral gradient: available != free
+					const string grad = (name == "available") ? "available" : name;
+					am_meters[name] = Draw::Meter{meter_w, grad};
+					if (metric_h > 1)
+						am_spark_graphs[name] = Draw::Graph{meter_w, metric_h - 1, grad, safeVal(mem.percent, name), graph_symbol};
+				}
+				am_press_graph = Draw::Graph{W, press_h, "used", safeVal(mem.percent, "pressure"s), graph_symbol};
+			}
+
+			int r = y + 2;
+			int spare = gap;  //? surplus rows become breathing space between sections, not one hole
+			auto breathe = [&] { if (spare > 0) { r++; spare--; } };
+
+			//? Composition bar: glyph + color dual-coded (solid orange / medium yellow / light dim)
+			int wu = (int)round((double)W * v_used / max(1.0, (double)totalMem));
+			int wc = (int)round((double)W * v_cached / max(1.0, (double)totalMem));
+			if (wu + wc > W) wc = W - wu;
+			const int wf = max(0, W - wu - wc);
+			out += Mv::to(r++, x + 2) + Theme::g("used").at(100) + "█"s * wu
+				+ Theme::g("cached").at(100) + "▒"s * wc + Theme::c("inactive_fg") + "░"s * wf + Theme::c("main_fg");
+
+			//? Legend, padded to W so shrinking values leave no stale glyphs
+			{
+				string legend; int vis = 0;
+				auto seg = [&](const string& color, const string& gly, const string& lbl, long long v, bool first) {
+					const string val = floating_humanizer(v, true);
+					const string txt = (W >= 46 ? lbl + " " : "") + val;
+					legend += (first ? "" : "  ") + color + gly + " " + Theme::c("main_fg") + txt;
+					vis += (first ? 0 : 2) + 2 + (int)ulen(txt);
+				};
+				seg(Theme::g("used").at(100), "█", "Used", v_used, true);
+				seg(Theme::g("cached").at(100), "▒", "Cached", v_cached, false);
+				seg(Theme::c("inactive_fg"), "░", "Free", v_free, false);
+				out += Mv::to(r++, x + 2) + legend + string(max(0, W - vis), ' ');
+			}
+			breathe();
+
+			//? Pressure hero: level colors the readout, history below on the "used" gradient
+			const long long ppct = clamp(safeVal(mem.percent, "pressure"s).back(), 0ll, 100ll);
+			out += Mv::to(r++, x + 2) + Theme::c("main_fg") + Fx::b + "Pressure" + Fx::ub
+				+ Theme::g("used").at(ppct) + rjust(to_string(ppct), 4) + Theme::c("main_fg") + "%"
+				+ Theme::c("graph_text") + "  " + ljust(floating_humanizer(safeVal(mem.stats, "pressure"s)) + " wired+comp", W - 16) + Theme::c("main_fg");
+			out += Mv::to(r, x + 2) + am_press_graph(safeVal(mem.percent, "pressure"s), redraw or data_same);
+			r += press_h;
+			breathe();
+
+			//? Metric rows: SoC-idiom label + meter + value column, optional trend rows beneath
+			for (int mi = 0; mi < n_metrics; ++mi) {
+				if (mi > 0) breathe();
+				const auto& [name, label] = metrics[mi];
+				const long long pct = clamp(safeVal(mem.percent, name).back(), 0ll, 100ll);
+				out += Mv::to(r++, x + 2) + Theme::c("main_fg") + Fx::b + ljust(label, 10) + Fx::ub
+					+ Theme::c("title") + rjust(to_string(pct), 3) + Theme::c("main_fg") + "% "
+					+ am_meters.at(name)(pct) + " " + Theme::c("title") + rjust(floating_humanizer(safeVal(mem.stats, name)), 9) + Theme::c("main_fg");
+				if (metric_h > 1) {
+					out += Mv::to(r, x + 2 + 15) + am_spark_graphs.at(name)(safeVal(mem.percent, name), redraw or data_same);
+					r += metric_h - 1;
+				}
+			}
+		} else {
+#endif
 		//? Memory pressure row (macOS): wired+compressed bytes on the right, % bar below, green->red
 		if (not safeVal(mem.percent, "pressure"s).empty()) {
 			const long long pct = safeVal(mem.percent, "pressure"s).back();
@@ -2126,6 +2218,9 @@ namespace Mem {
 		}
 		if (graph_height > 0 and cy < height - 2)
 			out += Mv::to(y+1+cy, x+1+cx) + divider;
+#ifdef __APPLE__
+		}
+#endif
 
 		//? Disks
 		if (show_disks) {
